@@ -32,6 +32,13 @@
     "actions": "The producer. Its own .pre-commit-config.yaml runs its hooks from local paths (`repo: local`) at the commit under test, so it pins no rev to adopt.",
     ".github": "The organisation default community-health repository (the pull request template, yaadgaar 316). Not a consumer: it carries no class topic and pins no rev to adopt."
   },
+  "hook_exempt": {
+    "seeder": {
+      "boot-reads-watched": "ADR-0584: the hook judges boot reads against the watch set in src/rotate.rs and refuses when there is none. The seeder has no watcher by design, because its Job process lives for one sync and the next run reads any change; its boot reads carry ADR-0523-UNWATCHED markers.",
+      "chart-baseline": "ADR-0584: the hook judges a chart by its Deployment (drain grace period, topology spread) and hard-fails a chart that renders none. The seeder chart renders a Job only (ADR-0940); its token-less ServiceAccount is asserted by scripts/tests/test_render.py.",
+      "chart-network-policy": "ADR-0584: the hook judges a chart by its Deployment and its ingress NetworkPolicy, and hard-fails a chart that renders no Deployment. The seeder chart renders a Job only (ADR-0940), so it has no ingress to police."
+    }
+  },
   "classes": {
     "base": {
       "order": "argocd, docs and proto agree.",
