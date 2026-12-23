@@ -58,26 +58,29 @@ def test_the_shipped_list_is_generated_from_the_vendored_plan_rows():
 
 
 def test_every_plan_row_is_accounted_for():
-    # 652 rows in ten per-chart tables at docs 8c181a6. A row the parser cannot read
+    # 770 rows in twelve per-chart tables at docs 40e5d49 (tag P7 added `tag`, `tag-db`
+    # and the gateway `tag.*` rows). A row the parser cannot read
     # is an error, never a dropped row.
     rows = required_knobs.rows(FIXTURE.read_text(encoding="utf-8"))
-    assert len(rows) == 652
+    assert len(rows) == 770
     by_section = {}
     for section, _, _ in rows:
         by_section[section] = by_section.get(section, 0) + 1
     assert by_section == {
-        "gateway": 86, "iam": 67, "iam-db": 63, "task": 46, "task-db": 63,
-        "project": 46, "project-db": 63, "platform": 163, "chart": 30, "seeder": 25,
+        "gateway": 93, "iam": 67, "iam-db": 63, "task": 46, "task-db": 63,
+        "project": 46, "project-db": 63, "tag": 47, "tag-db": 64,
+        "platform": 163, "chart": 30, "seeder": 25,
     }
     required = sum(1 for _, _, klass in rows if klass.startswith("R-"))
-    assert required == 153
+    assert required == 187
 
 
 def test_the_parent_section_is_keyed_by_its_chart_name():
     # The plan's `### chart` table is the parent, whose Chart.yaml says `name: yadgar`.
     charts = required_knobs.knobs(FIXTURE.read_text(encoding="utf-8"))
     assert set(charts) == {
-        "gateway", "iam", "iam-db", "task", "task-db", "project", "project-db", "platform", "yadgar", "seeder",
+        "gateway", "iam", "iam-db", "task", "task-db", "project", "project-db", "tag", "tag-db",
+        "platform", "yadgar", "seeder",
     }
     assert "global.hostname" in charts["yadgar"]["required"]
 
@@ -88,6 +91,17 @@ def test_a_hard_row_keeps_its_recommended_class():
     assert "trustUnauthenticatedHeaders" in charts["gateway"]["default_ok"]  # OK (HARD)
     assert "nats.user" in charts["gateway"]["default_ok"]  # OK
     assert "projectValidation.mode" in charts["gateway"]["required"]  # R-a
+
+
+def test_the_tag_knobs_follow_the_project_knobs():
+    # tag P7: `tag.*` on the gateway and the two tag charts copy the project rows.
+    charts = required_knobs.knobs(FIXTURE.read_text(encoding="utf-8"))
+    assert "tag.host" in charts["gateway"]["required"]  # R-c, as project.host
+    assert "tag.tls.caSecret" in charts["gateway"]["required"]  # R-a, as project.tls.caSecret
+    assert "tag.tls.enabled" in charts["gateway"]["required"]  # R-a, ADR-0845
+    assert "tag.requestTimeoutSeconds" in charts["gateway"]["default_ok"]  # OK, as project
+    assert "tagDb.host" in charts["tag"]["required"]
+    assert "database.host" in charts["tag-db"]["required"]
 
 
 def test_a_grouped_row_expands_to_each_key():

@@ -33,7 +33,7 @@ import re
 import sys
 from pathlib import Path
 
-SECTIONS = ("gateway", "iam", "iam-db", "task", "task-db", "project", "project-db", "platform", "chart", "seeder")
+SECTIONS = ("gateway", "iam", "iam-db", "task", "task-db", "project", "project-db", "tag", "tag-db", "platform", "chart", "seeder")
 SECTION_TO_CHART = {"chart": "yadgar"}
 START = "## Per-chart tables"
 ROW = re.compile(r"^\|\s*`(?P<key>[^`]+)`\s*\|\s*(?P<klass>[^|]*?)\s*\|")
