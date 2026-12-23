@@ -33,8 +33,10 @@ release model like any other tagged repository.)
 
 WHAT STAYS GREEN, and neither is an oversight:
 
-  NO BASELINE. Nothing to count from. The first tag of a repository is cut by
-  hand; every one after it is derived from the Changelog.
+  NO BASELINE. Nothing to count from. A repository that did not opt in stays
+  quiet. One that did — it carries the `yadgar-class-service` topic — gets
+  `v0.1.0` from the release App on a merge with a Changelog this can read
+  (yaadgaar 1105). See `FIRST`.
 
   AN EMPTY RANGE. HEAD already carries the baseline tag, so the release has
   happened. This is checked BEFORE every refusal below, and the order is
@@ -81,13 +83,15 @@ it gives a notice, not a red, where a repository carries no tag at all.
 Tests: `python3 -m pytest scripts/tests/ -q`.
 """
 
+import json
 import os
 import re
 import subprocess
 import sys
+import urllib.request
 from collections import namedtuple
 
-from pr_body import BULLET, body_lines, bump_for, commit_entries, is_bot
+from pr_body import BULLET, REPOSITORY, body_lines, bump_for, commit_entries, is_bot
 
 # A BASELINE THIS REFUSES TO COUNT FROM, rather than one it mangles. `int("0a6")`
 # raised, which merely reddened a report once and would now stand between a merge
@@ -121,7 +125,58 @@ SYNTHETIC = (
     "of their own"
 )
 
+# THE FIRST TAG (yaadgaar 1105). The `release-tags` ruleset lets only the
+# release App create `refs/tags/v*`, so "the first tag is cut by hand" became
+# "the first tag is refused": a person's push of `v0.1.0` fails GH013. A
+# repository with NO `v*` tag at all gets `FIRST` from the App instead — but
+# only when it carries `OPT_IN`. The topic, not a file, decides: a topic is set
+# by an administrator of the repository, while a file would be written by the
+# very pull request under review. Measured 2026-12-23 across the organisation:
+# of the repositories with no `v*` tag (`argocd`, `argocd-verify`, `docs`,
+# `estate`, `.github`, `tag`, `tag-db`, the empty `backup-tools`), only `tag`
+# and `tag-db` carry it, so nothing else starts releasing.
+OPT_IN = "yadgar-class-service"
+FIRST = "0.1.0"
+
 Verdict = namedtuple("Verdict", "rc nxt note entries lines")
+
+
+class TagsUnreadable(Exception):
+    """`git tag --list` failed, so "no tags" cannot be told from "unread"."""
+
+
+def opted_in(topics):
+    """Whether a repository's topics opt it into a first release."""
+    return isinstance(topics, list) and OPT_IN in topics
+
+
+def fetch_topics(repo, token):
+    """`GET /repos/{repo}/topics` as a list of names, or None on ANY failure.
+
+    None never opts in, so every error here fails closed to the old, quiet
+    behaviour. The job token's implicit `metadata: read` is enough. The
+    repository goes into a URL that carries the token, so it may not steer it.
+    """
+    if not (token and REPOSITORY.match(repo or "")):
+        return None
+    req = urllib.request.Request(
+        f"https://api.github.com/repos/{repo}/topics",
+        headers={
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "yadgarhq-actions/next_version",
+        },
+    )
+    # Unredirected, so urllib never copies the token onto a redirect hop.
+    req.add_unredirected_header("Authorization", f"Bearer {token}")
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            names = json.loads(resp.read().decode("utf-8")).get("names")
+    except Exception:  # every failure gives the same answer: not opted in
+        return None
+    if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+        return None
+    return names
 
 
 def sh(*args):
@@ -279,8 +334,11 @@ def compute(last, base, entries, matches):
     return nxt, note, lines
 
 
-def derive(last, tags, messages, bots, files):
+def derive(last, tags, messages, bots, files, opted_in=False):
     """The whole branch table, as a verdict a test can read.
+
+    `opted_in` is whether the repository carries `OPT_IN`. It matters only
+    where there is no `v*` tag at all, and `main` asks for it only then.
 
     `bots` is one boolean per message: whether `pr_body.is_bot` confirmed that
     commit as a trusted bot's through the commits API.
@@ -305,11 +363,31 @@ def derive(last, tags, messages, bots, files):
         lenient.append(BULLET.match(SYNTHETIC))
 
     out = ["## Next version", ""]
+    if not last and not tags and opted_in:
+        # THE BUMP IS NOT READ, so the ambiguous-wrap refusal below does not
+        # apply: there is nothing to bump FROM, and every reading of the
+        # entries yields the same `FIRST`. The range is the whole history,
+        # which is exactly what the first release contains.
+        if not entries:
+            return Verdict(0, "", "", entries, out + [
+                "No `v*` tag yet, and this repository carries the",
+                f"`{OPT_IN}` topic, so its **first release** is `v{FIRST}`.",
+                "No Changelog entry this can read has landed yet, so nothing",
+                "was tagged; the first merge that carries one cuts it."])
+        note = "first release"
+        lines = [f"No `v*` tag yet, and this repository carries the `{OPT_IN}`",
+                 f"topic: **`v{FIRST}`**  (first release)", "",
+                 f"{len(entries)} entries in the history:", ""]
+        lines += [f"- {e.lstrip('-* ')}" for e in entries[:25]]
+        if len(entries) > 25:
+            lines += ["", f"...and {len(entries) - 25} more."]
+        return Verdict(0, FIRST, note, entries, out + lines)
+
     if not last:
         return Verdict(0, "", "", entries, out + [
             "No `v*` tag yet, so there is **no baseline** to compute from.",
-            "The first tag of a repository is cut by hand; every one after it is",
-            "derived from the Changelog."])
+            f"This repository does not carry the `{OPT_IN}` topic, so it is",
+            "not on the release model and nothing was tagged."])
 
     if not messages:
         return Verdict(0, "", "", entries, out + [
@@ -367,11 +445,13 @@ def ready(last, tags, body):
     """
     out = ["## Release readiness", ""]
     if not tags:
+        # NO TOPIC READ HERE: this mode asks no API. So the notice states the
+        # rule rather than the outcome (yaadgaar 1105).
         return Verdict(0, "", "", [], out + [
-            "This repository carries **no** `v*` tag, so it is not on the",
-            "release model and this merge will not release. The first tag of a",
-            "repository is cut by hand; every one after it is derived from the",
-            "Changelog."]), "notice"
+            "This repository carries **no** `v*` tag. If it carries the",
+            f"`{OPT_IN}` topic, the merge-time `version` job cuts `v{FIRST}`",
+            "from a merge whose Changelog it can read. Otherwise it is not on",
+            "the release model and this merge will not release."]), "notice"
     if not last:
         return Verdict(1, "", "", [], out + [
             f"This repository carries {len(tags)} `v*` tags but none of them is",
@@ -434,8 +514,15 @@ def state(repo, token):
     commits API is the proof. No repository or token reads every commit as a
     person's.
     """
+    # THE LISTING IS READ WITH ITS EXIT CODE, as in `pr_main`. It decides the
+    # first tag now, so a failed listing read as "no tags" would cut `v0.1.0`
+    # in a repository that already has releases.
+    listing = subprocess.run(["git", "tag", "--list", "v*"],
+                             capture_output=True, text=True)
+    if listing.returncode != 0:
+        raise TagsUnreadable(listing.stderr.strip())
     last = sh("git", "describe", "--tags", "--abbrev=0", "--match", "v*")
-    tags = [t for t in sh("git", "tag", "--list", "v*").splitlines() if t.strip()]
+    tags = [t for t in listing.stdout.splitlines() if t.strip()]
     rng = f"{last}..HEAD" if last else "HEAD"
     # ONE CALL RATHER THAN TWO. Splitting the authors out into their own `git log`
     # pairs them by INDEX, and any commit git chose to omit from one list and not
@@ -463,9 +550,24 @@ def main(argv=None):
     if argv:
         print(f"::error::next_version.py takes no arguments or `--pr`, not {argv}")
         return 2
-    last, tags, messages, bots, files = state(
-        os.environ.get("GITHUB_REPOSITORY") or "", os.environ.get("GH_TOKEN") or "")
-    verdict = derive(last, tags, messages, bots, files)
+    repo = os.environ.get("GITHUB_REPOSITORY") or ""
+    token = os.environ.get("GH_TOKEN") or ""
+    try:
+        last, tags, messages, bots, files = state(repo, token)
+    except TagsUnreadable as error:
+        print("::error::`git tag --list` failed, so the tags cannot be read and "
+              f"no version can be derived: {error}")
+        return 1
+    # ASKED ONLY WHERE IT CAN MATTER: no `v*` tag at all. Every tagged
+    # repository makes no extra API call.
+    first = False
+    if not last and not tags:
+        names = fetch_topics(repo, token)
+        if names is None:
+            print("::warning::the repository's topics could not be read, so a "
+                  "first release was not considered and nothing was tagged.")
+        first = opted_in(names)
+    verdict = derive(last, tags, messages, bots, files, opted_in=first)
     text = "\n".join(verdict.lines)
 
     if verdict.nxt:
@@ -474,9 +576,10 @@ def main(argv=None):
         # annotated tag's message the permanent record of it. Every entry, not the
         # summary's first 25 — a truncated record of a release cannot be
         # un-truncated later.
+        since = f"since {last}" if last else "in the history"
         message = [f"v{verdict.nxt}", "",
                    f"{verdict.note.replace('`', '')}, from {len(verdict.entries)} "
-                   f"Changelog entries since {last}.", ""]
+                   f"Changelog entries {since}.", ""]
         message += [f"- {e.lstrip('-* ')}" for e in verdict.entries]
         with open(f"{os.environ['RUNNER_TEMP']}/tag_message.txt", "w") as fh:
             fh.write("\n".join(message) + "\n")
