@@ -367,6 +367,9 @@ LITERAL_COUNT_TESTS: dict[str, str] = {
     PARENT_TEST_FILE + "::test_the_refusals_are_satisfied_at_the_defaults_and_unreachable_without_the_platform": "len(render) == ADOPTER_OBJECTS",
     PARENT_TEST_FILE + "::test_k1_the_defaults_render_what_the_adopter_values_render": "k1: len(defaults) == ADOPTER_OBJECTS",
     PARENT_TEST_FILE + "::test_k1_a_reverted_default_reddens_the_equality_and_names_the_key": "k1: len(stated) == ADOPTER_OBJECTS",
+    PARENT_TEST_FILE + "::test_the_renewal_ladder_holds_across_the_whole_estate": "ladder: CERTIFICATES_AT_R5 and LADDER",
+    PARENT_TEST_FILE + "::test_a_sixteenth_certificate_reddens_the_ladder_gate": "ladder red case: CERTIFICATES_AT_R5 + 1 in its message",
+    PARENT_TEST_FILE + "::test_an_object_with_no_probe_reddens_the_agreement_gate": "len(certificates) == CERTIFICATES_AT_R5",
 }
 """Max's ruling 2026-11-03, option (a): tests that pin the parent's rendered
 object counts or sets as LITERALS. yadgarhq/chart moves those literals after a
@@ -375,7 +378,13 @@ adds, removes or renames one rendered object turns them red here and could
 never land if they blocked. Measured by vendoring `config` 0.2.7 with one extra
 ConfigMap on yadgarhq/chart@c218688: these 14 and
 `test_the_directory_and_the_package_render_the_same_objects` (below) are the
-15 tests that went red; nothing else did."""
+15 tests that went red; nothing else did.
+
+THE LAST THREE PIN THE CERTIFICATE COUNT AND THE RENEWAL LADDER
+(`CERTIFICATES_AT_R5`, `LADDER`), which a ConfigMap never moves. Measured on
+yadgarhq/platform#114 (tag P6), which adds three leaves: with the 14 above
+deselected, exactly these three went red, and yadgarhq/chart moves both
+literals after the pin like every other count here."""
 
 PUBLISHED_PIN_TESTS: dict[str, str] = {
     PARENT_TEST_FILE + "::test_the_packaged_chart_renders_the_whole_estate": "packaged; also == ADOPTER_EXPECTED / EXPECTED",
