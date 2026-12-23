@@ -124,6 +124,7 @@ from __future__ import annotations
 import re
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 # A repository adopting this gate must have a watch set for a marker to name.
 # LEDGER 813: `yadgar-lifecycle` split a 1536-line `src/rotate.rs` into
@@ -411,8 +412,31 @@ LIBRARY_WATCHED = re.compile(
     r"ADR-0523-LIBRARY-WATCHED:\s*([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)+)"
 )
 
-# Library path -> (crate as named in Cargo.toml, feature that compiles the
-# READS). Add an entry only after reading the crate's source.
+class Library(NamedTuple):
+    """One measured library material.
+
+    `crate` is the crate as named in Cargo.toml. `feature` is the cargo feature
+    that compiles the READS, or None when the crate has no feature to enable.
+
+    A MATERIAL library (`accessor` None) carries its files through its own
+    `impl Material`, so its evidence on Side B is its name in the `watch_set`
+    signature or an `impl Material` there.
+
+    A PATHS library (`accessor` set) has no `impl Material`: it returns the
+    paths it read from a method, and the consumer adds each to its watch set
+    with `Inputs::also`. Its evidence on Side B is that fold, in production
+    code of the watch-set files: a call to `accessor` (`.watched_files()` or
+    `Type::watched_files`) and an `.also(` call. `files` names the variables
+    whose files the accessor returns, for the record and the report.
+    """
+
+    crate: str
+    feature: str | None
+    accessor: str | None = None
+    files: tuple[str, ...] = ()
+
+
+# Library path -> Library. Add an entry only after reading the crate's source.
 #
 # `yadgar_lifecycle::serve_tls::ServerTls`: `src/serve_tls.rs`
 # `impl crate::rotate::Material for ServerTls` returns the certificate, the key
@@ -424,9 +448,44 @@ LIBRARY_WATCHED = re.compile(
 # `Material` cannot compile without that impl. The impl landed in the same
 # commit as the `serve-tls` feature (lifecycle#27), and cargo refuses the
 # feature on any tag before it.
+#
+# `yadgar_cache::ValkeyConfig` (yaadgaar 1122): verified at yadgarhq/cache tag
+# v0.0.5 (commit a49cbb5). `ValkeyConfig::from_lookup` (src/config.rs) -- and
+# `Cache::from_env` / `Cache::from_lookup` (src/cache.rs), which call it when
+# the cache is enabled -- read four files and nothing else: the password named
+# by YADGAR_VALKEY_PASSWORD_FILE (src/config.rs `read_password`) and, when
+# VALKEY_TLS_ENABLED is "1", the CA, client certificate and client key named by
+# VALKEY_TLS_CA_FILE, VALKEY_TLS_CLIENT_CERT_FILE and
+# VALKEY_TLS_CLIENT_KEY_FILE (src/tls.rs `Material::read_with`). Those are the
+# only `std::fs` calls in the crate. `ValkeyConfig::watched_files()` returns
+# exactly those paths, in that order: CA, certificate, key, password. The crate
+# has no `impl Material` and no cargo feature, so the entry is PATHS-kind with
+# no feature. The crate root re-exports the type, and consumers import it from
+# there (`use yadgar_cache::{.., ValkeyConfig}` in tag's `src/cache.rs`), so
+# the key is the root path, not `yadgar_cache::config::ValkeyConfig`.
+#
+# THE PATHS KIND HAS ONE MORE RESIDUAL HOLE. The fold may go through a local
+# wrapper (tag's `crate::cache::Config::watched_files` delegates to the
+# library's), and this scan does not follow the call into the wrapper. It
+# checks that the watch-set files call a method of that name and add paths
+# with `.also(`; that the wrapper delegates is held by the consumer's own
+# assembly test (tag's `tests/assembly.rs`).
 LIBRARY_MATERIALS = {
-    "yadgar_lifecycle::serve_tls::ServerTls": ("yadgar-lifecycle", "serve-tls"),
+    "yadgar_lifecycle::serve_tls::ServerTls": Library("yadgar-lifecycle", "serve-tls"),
+    "yadgar_cache::ValkeyConfig": Library(
+        "yadgar-cache",
+        None,
+        accessor="watched_files",
+        files=(
+            "VALKEY_TLS_CA_FILE",
+            "VALKEY_TLS_CLIENT_CERT_FILE",
+            "VALKEY_TLS_CLIENT_KEY_FILE",
+            "YADGAR_VALKEY_PASSWORD_FILE",
+        ),
+    ),
 }
+
+ALSO_CALL = re.compile(r"\.\s*also\s*\(")
 
 MANIFEST = Path("Cargo.toml")
 
@@ -870,7 +929,7 @@ def library_declarations() -> list[tuple[Path, int, str]]:
     return found
 
 
-def manifest_problem(crate: str, feature: str) -> str | None:
+def manifest_problem(crate: str, feature: str | None) -> str | None:
     """Why `Cargo.toml` does not compile `feature` of `crate` into the binary,
     or None. `tomllib` is imported here, not at module level: a repository
     that never declares a library material never needs it."""
@@ -901,7 +960,7 @@ def manifest_problem(crate: str, feature: str) -> str | None:
             f"{MANIFEST} marks `{crate}` optional, so a build can leave it out and "
             "the reads it declares would then happen nowhere this gate can see."
         )
-    if feature not in dependency.get("features", []):
+    if feature is not None and feature not in dependency.get("features", []):
         return f"{MANIFEST} does not enable feature `{feature}` of `{crate}`."
     return None
 
@@ -964,6 +1023,26 @@ def import_problem(declared: str, files: list[Path]) -> str | None:
     return None
 
 
+def fold_problems(accessor: str) -> list[str]:
+    """Why the watch-set files do not fold a PATHS library's files in, or [].
+    Production code only: strings and comments blanked, `#[cfg(test)]` spans
+    emptied, the same view Side A and Side B already use."""
+    code = "\n".join(production_code(path) for path in rotate_files())
+    call = re.compile(r"(?:\.\s*|::\s*)" + re.escape(accessor) + r"\b")
+    problems = []
+    if not call.search(code):
+        problems.append(
+            f"no production code in {ROTATE_DESC} calls `{accessor}()`, so the "
+            "library's paths never reach the watch set."
+        )
+    if not ALSO_CALL.search(code):
+        problems.append(
+            f"no production code in {ROTATE_DESC} adds a path with `.also(`, so the "
+            f"paths `{accessor}()` returns are never folded into the watch set."
+        )
+    return problems
+
+
 def library_problems(
     declarations: list[tuple[Path, int, str]], names: set[str], files: list[Path]
 ) -> list[str]:
@@ -976,12 +1055,15 @@ def library_problems(
             problems.append(
                 f"{where} is not a library material this gate knows. Known: "
                 f"{', '.join(sorted(LIBRARY_MATERIALS))}. Add one to LIBRARY_MATERIALS in "
-                "hooks/boot_reads_watched.py only after reading that crate's own "
-                "`impl Material`."
+                "hooks/boot_reads_watched.py only after reading that crate's source: "
+                "its `impl Material`, or the method that returns the paths it read."
             )
             continue
+        library = LIBRARY_MATERIALS[declared]
         material = declared.rsplit("::", 1)[1]
-        if material not in names:
+        if library.accessor is not None:
+            problems.extend(f"{where}: {why}" for why in fold_problems(library.accessor))
+        elif material not in names:
             problems.append(
                 f"{where}: `{material}` is not in the watch_set signature or an "
                 f"`impl Material` in {ROTATE_DESC}, so the watch set never folds the "
@@ -996,8 +1078,7 @@ def library_problems(
             )
         if why := import_problem(declared, files):
             problems.append(f"{where}: {why}")
-        crate, feature = LIBRARY_MATERIALS[declared]
-        if why := manifest_problem(crate, feature):
+        if why := manifest_problem(library.crate, library.feature):
             problems.append(f"{where}: {why}")
     return problems
 
