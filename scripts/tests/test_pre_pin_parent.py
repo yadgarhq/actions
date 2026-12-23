@@ -114,7 +114,7 @@ def chart(directory: Path, name: str, version: str = "9.9.9") -> Path:
 
 
 # (LITERAL_COUNT_TESTS, PUBLISHED_PIN_TESTS): moved by hand, with the list.
-EXPECTED_LIST_SIZES = (14, 7)
+EXPECTED_LIST_SIZES = (17, 7)
 
 PASSING_PARENT_TEST = "def test_the_parent_is_fine():\n    assert True\n"
 
