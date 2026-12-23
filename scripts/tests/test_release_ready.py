@@ -73,6 +73,9 @@ def test_zero_tags_is_a_notice_and_green():
     assert level == "notice"
     assert verdict.nxt == ""
     assert "carries **no** `v*` tag" in "\n".join(verdict.lines)
+    # yaadgaar 1105: an opted-in repository DOES release with no tag, and this
+    # mode reads no topic, so the notice names the rule instead of a verdict.
+    assert "`yadgar-class-service`" in "\n".join(verdict.lines)
 
 
 def test_tags_with_none_reachable_reddens():
