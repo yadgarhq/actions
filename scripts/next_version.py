@@ -22,7 +22,8 @@ counts job-level outcomes throughout. A refusal nobody can test is a refusal
 nobody should trust.
 
 THE PREDICATE THAT DECIDES GREEN FROM RED, and it needs no per-repository
-configuration: a repository that already carries at least one `v*` tag has OPTED
+configuration (the first-release opt-in below is a separate question, and it
+never reddens anything): a repository that already carries at least one `v*` tag has OPTED
 INTO the release model, so a no-tag outcome there is a FAILURE. A repository with
 no baseline at all is not on the model, and silence is the correct answer. Four
 repositories — `argocd`, `deploy`, `docs`, `estate` — carry zero tags
@@ -35,8 +36,10 @@ WHAT STAYS GREEN, and neither is an oversight:
 
   NO BASELINE. Nothing to count from. A repository that did not opt in stays
   quiet. One that did — it carries the `yadgar-class-service` topic — gets
-  `v0.1.0` from the release App on a merge with a Changelog this can read
-  (yaadgaar 1105). See `FIRST`.
+  `v0.1.0` from the release App on the first push to `main` after ANY commit in
+  its history carries a Changelog bullet this can read (yaadgaar 1105). The
+  range is the whole history, so that push may itself be a bot merge or a
+  docs-only one. See `FIRST`.
 
   AN EMPTY RANGE. HEAD already carries the baseline tag, so the release has
   happened. This is checked BEFORE every refusal below, and the order is
@@ -334,10 +337,10 @@ def compute(last, base, entries, matches):
     return nxt, note, lines
 
 
-def derive(last, tags, messages, bots, files, opted_in=False):
+def derive(last, tags, messages, bots, files, first_release=False):
     """The whole branch table, as a verdict a test can read.
 
-    `opted_in` is whether the repository carries `OPT_IN`. It matters only
+    `first_release` is whether the repository carries `OPT_IN`. It matters only
     where there is no `v*` tag at all, and `main` asks for it only then.
 
     `bots` is one boolean per message: whether `pr_body.is_bot` confirmed that
@@ -363,7 +366,7 @@ def derive(last, tags, messages, bots, files, opted_in=False):
         lenient.append(BULLET.match(SYNTHETIC))
 
     out = ["## Next version", ""]
-    if not last and not tags and opted_in:
+    if not last and not tags and first_release:
         # THE BUMP IS NOT READ, so the ambiguous-wrap refusal below does not
         # apply: there is nothing to bump FROM, and every reading of the
         # entries yields the same `FIRST`. The range is the whole history,
@@ -373,7 +376,7 @@ def derive(last, tags, messages, bots, files, opted_in=False):
                 "No `v*` tag yet, and this repository carries the",
                 f"`{OPT_IN}` topic, so its **first release** is `v{FIRST}`.",
                 "No Changelog entry this can read has landed yet, so nothing",
-                "was tagged; the first merge that carries one cuts it."])
+                "was tagged; the first push after one lands cuts it."])
         note = "first release"
         lines = [f"No `v*` tag yet, and this repository carries the `{OPT_IN}`",
                  f"topic: **`v{FIRST}`**  (first release)", "",
@@ -385,9 +388,10 @@ def derive(last, tags, messages, bots, files, opted_in=False):
 
     if not last:
         return Verdict(0, "", "", entries, out + [
-            "No `v*` tag yet, so there is **no baseline** to compute from.",
-            f"This repository does not carry the `{OPT_IN}` topic, so it is",
-            "not on the release model and nothing was tagged."])
+            "No `v*` tag reachable from HEAD, so there is **no baseline** to",
+            "compute from, and nothing was tagged. A first release applies only",
+            f"to a repository with no `v*` tag at all that carries the `{OPT_IN}`",
+            "topic, read through the API."])
 
     if not messages:
         return Verdict(0, "", "", entries, out + [
@@ -567,7 +571,7 @@ def main(argv=None):
             print("::warning::the repository's topics could not be read, so a "
                   "first release was not considered and nothing was tagged.")
         first = opted_in(names)
-    verdict = derive(last, tags, messages, bots, files, opted_in=first)
+    verdict = derive(last, tags, messages, bots, files, first_release=first)
     text = "\n".join(verdict.lines)
 
     if verdict.nxt:

@@ -301,8 +301,10 @@ It writes no tag when any of these holds:
 
 **The first tag.** A repository with no `v*` tag at all that carries the
 `yadgar-class-service` topic gets `v0.1.0`, cut by the release App, on the first
-merge whose Changelog the job can read (yaadgaar 1105). The ruleset lets only the
-App create `refs/tags/v*`, so a first tag pushed by a person is refused.
+push to `main` after any commit in its history carries a Changelog bullet the job
+can read (yaadgaar 1105). That push can be a bot or docs-only merge. If the topics
+cannot be read, the job warns and tags nothing. The ruleset lets only the App
+create `refs/tags/v*`, so a first tag pushed by a person is refused.
 
 **Every one of those refuses rather than guesses, and that asymmetry is the whole
 design.** The `release-tags` ruleset blocks `deletion`, `update` and

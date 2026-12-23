@@ -731,7 +731,7 @@ def test_a_commented_template_example_does_not_move_the_release():
 
 def test_an_opted_in_repository_with_no_tag_cuts_v0_1_0():
     v = next_version.derive("", [], [message("- feat: the first thing")], [False], [],
-                            opted_in=True)
+                            first_release=True)
     assert (v.rc, v.nxt) == (0, "0.1.0")
     assert "first release" in "\n".join(v.lines).lower()
 
@@ -739,20 +739,20 @@ def test_an_opted_in_repository_with_no_tag_cuts_v0_1_0():
 def test_the_first_version_does_not_depend_on_the_bump():
     """`v0.1.0` whatever the entries imply: there is nothing to bump FROM."""
     for changelog in ("- fix: a", "- feat: a", "- feat!: a"):
-        v = next_version.derive("", [], [message(changelog)], [False], [], opted_in=True)
+        v = next_version.derive("", [], [message(changelog)], [False], [], first_release=True)
         assert v.nxt == "0.1.0", changelog
 
 
 def test_an_opted_in_repository_with_no_changelog_waits_green():
     """A bot merge that carries no Changelog cuts nothing, and says so."""
     v = next_version.derive("", [], ["build(deps): bump sha2 (#24)"], [True], [],
-                            opted_in=True)
+                            first_release=True)
     assert (v.rc, v.nxt) == (0, "")
 
 
 def test_tags_that_exist_but_are_unreachable_never_bootstrap():
     """`v0.1.0` may already exist off this branch: never mint over that."""
-    v = next_version.derive("", ["v0.1.0"], [message()], [False], [], opted_in=True)
+    v = next_version.derive("", ["v0.1.0"], [message()], [False], [], first_release=True)
     assert v.nxt == ""
 
 
@@ -838,3 +838,61 @@ def test_a_tag_listing_that_fails_never_reads_as_zero_tags(tmp_path, monkeypatch
 
 def test_the_derivation_step_carries_the_token_the_topic_read_needs():
     assert steps()["v"]["env"]["GH_TOKEN"] == "${{ github.token }}"
+
+
+class _Response:
+    def __init__(self, payload):
+        self.payload = payload
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def read(self):
+        return self.payload
+
+
+def test_fetch_topics_sends_the_token_unredirected_to_the_topics_url(monkeypatch):
+    seen = []
+
+    def urlopen(req, timeout):
+        seen.append(req)
+        return _Response(b'{"names": ["yadgar-class-service"]}')
+
+    monkeypatch.setattr(next_version.urllib.request, "urlopen", urlopen)
+    assert next_version.fetch_topics("yadgarhq/tag-db", "t") == ["yadgar-class-service"]
+    (req,) = seen
+    assert req.full_url == "https://api.github.com/repos/yadgarhq/tag-db/topics"
+    # Never copied onto a redirect hop.
+    assert req.unredirected_hdrs.get("Authorization") == "Bearer t"
+    assert "Authorization" not in req.headers
+
+
+@pytest.mark.parametrize("repo,token", [
+    ("yadgarhq/tag-db", ""), ("", "t"), ("evil.com/x/../y", "t"), ("a/b?x=1", "t"),
+])
+def test_fetch_topics_refuses_to_build_a_url_it_cannot_trust(monkeypatch, repo, token):
+    def urlopen(req, timeout):
+        raise AssertionError("asked the API")
+
+    monkeypatch.setattr(next_version.urllib.request, "urlopen", urlopen)
+    assert next_version.fetch_topics(repo, token) is None
+
+
+@pytest.mark.parametrize("payload", [
+    b"not json", b"[]", b'{"names": "yadgar-class-service"}', b'{"names": [1]}', b"{}",
+])
+def test_fetch_topics_reads_any_odd_answer_as_none(monkeypatch, payload):
+    monkeypatch.setattr(next_version.urllib.request, "urlopen",
+                        lambda req, timeout: _Response(payload))
+    assert next_version.fetch_topics("yadgarhq/tag-db", "t") is None
+
+
+def test_fetch_topics_reads_a_network_error_as_none(monkeypatch):
+    def urlopen(req, timeout):
+        raise OSError("down")
+
+    monkeypatch.setattr(next_version.urllib.request, "urlopen", urlopen)
+    assert next_version.fetch_topics("yadgarhq/tag-db", "t") is None
