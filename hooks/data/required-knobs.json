@@ -2,8 +2,8 @@
   "source": {
     "repository": "yadgarhq/docs",
     "path": "plans/adr-0705-knob-classification.md",
-    "commit": "40e5d4978590dc1e7fad9e3f37b97c2a9019723a",
-    "sha256": "ecef7e79fd408a43ff46c795d116db23797b505aa4df55097bffefa8a34f4b90"
+    "commit": "43a3fcfebaf810254c8716d642564ab4beb98ead",
+    "sha256": "8882d860e7efa56907ba06ee7401c5d41b5e1a7af4997ba36f2f1d4655d4d8bf"
   },
   "charts": {
     "gateway": {
@@ -586,7 +586,10 @@
         "tls.clientAuth",
         "tls.clientCaSecret",
         "tls.clientCaSecretKey",
-        "tls.enabled"
+        "tls.enabled",
+        "valkey.addr",
+        "valkey.tls.caSecret",
+        "valkey.tls.enabled"
       ],
       "default_ok": [
         "autoscaling.enabled",
@@ -594,6 +597,10 @@
         "autoscaling.maxReplicas",
         "autoscaling.minReplicas",
         "autoscaling.threshold",
+        "cache.enabled",
+        "cache.maxEntryBytes",
+        "cache.timeoutMs",
+        "cache.ttlSeconds",
         "image.digest",
         "image.tag",
         "preStopSleepSeconds",
@@ -622,7 +629,13 @@
         "topologySpread.enabled",
         "topologySpread.maxSkew",
         "topologySpread.topologyKey",
-        "topologySpread.whenUnsatisfiable"
+        "topologySpread.whenUnsatisfiable",
+        "valkey.passwordSecret",
+        "valkey.passwordSecretKey",
+        "valkey.tls.caSecretKey",
+        "valkey.tls.clientCertSecret",
+        "valkey.tls.clientCertSecretKey",
+        "valkey.tls.clientKeySecretKey"
       ]
     },
     "tag-db": {

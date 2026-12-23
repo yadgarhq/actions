@@ -58,21 +58,21 @@ def test_the_shipped_list_is_generated_from_the_vendored_plan_rows():
 
 
 def test_every_plan_row_is_accounted_for():
-    # 770 rows in twelve per-chart tables at docs 40e5d49 (tag P7 added `tag`, `tag-db`
-    # and the gateway `tag.*` rows). A row the parser cannot read
+    # 783 rows in twelve per-chart tables at docs 43a3fcf (tag P7 added `tag`, `tag-db`
+    # and the gateway `tag.*` rows, then the 13 cache and Valkey rows of `tag`). A row the parser cannot read
     # is an error, never a dropped row.
     rows = required_knobs.rows(FIXTURE.read_text(encoding="utf-8"))
-    assert len(rows) == 770
+    assert len(rows) == 783
     by_section = {}
     for section, _, _ in rows:
         by_section[section] = by_section.get(section, 0) + 1
     assert by_section == {
         "gateway": 93, "iam": 67, "iam-db": 63, "task": 46, "task-db": 63,
-        "project": 46, "project-db": 63, "tag": 47, "tag-db": 64,
+        "project": 46, "project-db": 63, "tag": 60, "tag-db": 64,
         "platform": 163, "chart": 30, "seeder": 25,
     }
     required = sum(1 for _, _, klass in rows if klass.startswith("R-"))
-    assert required == 187
+    assert required == 190
 
 
 def test_the_parent_section_is_keyed_by_its_chart_name():
@@ -102,6 +102,20 @@ def test_the_tag_knobs_follow_the_project_knobs():
     assert "tag.requestTimeoutSeconds" in charts["gateway"]["default_ok"]  # OK, as project
     assert "tagDb.host" in charts["tag"]["required"]
     assert "database.host" in charts["tag-db"]["required"]
+
+
+def test_the_tag_cache_knobs_are_classified():
+    # tag P7 for S10: the read cache and its Valkey hop (docs 43a3fcf).
+    tag = required_knobs.knobs(FIXTURE.read_text(encoding="utf-8"))["tag"]
+    assert "valkey.addr" in tag["required"]  # R-c, as gateway rateLimit.addr
+    assert "valkey.tls.enabled" in tag["required"]  # R-a, ADR-0845
+    assert "valkey.tls.caSecret" in tag["required"]  # R-a, as gateway
+    for key in (
+        "cache.enabled", "cache.ttlSeconds", "cache.maxEntryBytes", "cache.timeoutMs",
+        "valkey.passwordSecret", "valkey.passwordSecretKey", "valkey.tls.caSecretKey",
+        "valkey.tls.clientCertSecret", "valkey.tls.clientCertSecretKey", "valkey.tls.clientKeySecretKey",
+    ):
+        assert key in tag["default_ok"], key
 
 
 def test_a_grouped_row_expands_to_each_key():
