@@ -58,28 +58,29 @@ def test_the_shipped_list_is_generated_from_the_vendored_plan_rows():
 
 
 def test_every_plan_row_is_accounted_for():
-    # 783 rows in twelve per-chart tables at docs 43a3fcf (tag P7 added `tag`, `tag-db`
-    # and the gateway `tag.*` rows, then the 13 cache and Valkey rows of `tag`). A row the parser cannot read
+    # 845 rows in thirteen per-chart tables at docs f2bd76b (tag P7 added `tag`, `tag-db`
+    # and the gateway `tag.*` rows, then the 13 cache and Valkey rows of `tag`; memory P7 added the 62 rows
+    # of `memory-db`). A row the parser cannot read
     # is an error, never a dropped row.
     rows = required_knobs.rows(FIXTURE.read_text(encoding="utf-8"))
-    assert len(rows) == 783
+    assert len(rows) == 845
     by_section = {}
     for section, _, _ in rows:
         by_section[section] = by_section.get(section, 0) + 1
     assert by_section == {
         "gateway": 93, "iam": 67, "iam-db": 63, "task": 46, "task-db": 63,
-        "project": 46, "project-db": 63, "tag": 60, "tag-db": 64,
+        "project": 46, "project-db": 63, "tag": 60, "tag-db": 64, "memory-db": 62,
         "platform": 163, "chart": 30, "seeder": 25,
     }
     required = sum(1 for _, _, klass in rows if klass.startswith("R-"))
-    assert required == 190
+    assert required == 207
 
 
 def test_the_parent_section_is_keyed_by_its_chart_name():
     # The plan's `### chart` table is the parent, whose Chart.yaml says `name: yadgar`.
     charts = required_knobs.knobs(FIXTURE.read_text(encoding="utf-8"))
     assert set(charts) == {
-        "gateway", "iam", "iam-db", "task", "task-db", "project", "project-db", "tag", "tag-db",
+        "gateway", "iam", "iam-db", "task", "task-db", "project", "project-db", "tag", "tag-db", "memory-db",
         "platform", "yadgar", "seeder",
     }
     assert "global.hostname" in charts["yadgar"]["required"]
@@ -116,6 +117,24 @@ def test_the_tag_cache_knobs_are_classified():
         "valkey.tls.clientCertSecret", "valkey.tls.clientCertSecretKey", "valkey.tls.clientKeySecretKey",
     ):
         assert key in tag["default_ok"], key
+
+
+def test_the_memory_db_knobs_follow_the_tag_db_knobs():
+    # memory P7: the memory-db chart (v0.1.0) copies tag-db, with CloudNativePG for mariadb-operator.
+    charts = required_knobs.knobs(FIXTURE.read_text(encoding="utf-8"))
+    memory_db, tag_db = charts["memory-db"], charts["tag-db"]
+    for key in ("database.host", "database.name", "database.sslMode", "database.instance.tls.required",
+                "database.instance.storage.size", "database.instance.storage.className", "tls.enabled"):
+        assert key in memory_db["required"], key
+    for key in ("database.cnpgOperator.apiVersion", "database.engineMaxConnections", "database.instance.image",
+                "database.instance.replicas", "database.create"):
+        assert key in memory_db["default_ok"], key
+    # CloudNativePG has no TLS switch and mints its own owner Secret: no row for either key.
+    for key in ("database.instance.tls.enabled", "database.instance.rootPasswordSecret",
+                "database.mariadbOperator.apiVersion"):
+        assert key not in memory_db["required"] + memory_db["default_ok"], key
+    shared = set(tag_db["required"]) & set(memory_db["required"])
+    assert shared >= {"database.host", "database.sslMode", "networkPolicy.clients"}
 
 
 def test_a_grouped_row_expands_to_each_key():
