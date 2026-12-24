@@ -767,6 +767,204 @@ def test_an_alias_borrowing_the_material_name_is_refused(tmp_path):
     assert "src/serve.rs:3 aliases something `as ServerTls`" in run_result.stderr
 
 
+
+# --------------------------------------------------------------------------
+# yaadgaar 1122: `yadgar_cache::ValkeyConfig`, a PATHS library material.
+#
+# `yadgar-cache` (v0.0.5) reads the Valkey hop's CA, client certificate, client
+# key and password file inside `ValkeyConfig::from_lookup`, and hands their
+# paths back from `ValkeyConfig::watched_files()`. It has no `impl Material`
+# and no cargo feature, so the ServerTls arms (a name in `watch_set`, a feature
+# in Cargo.toml) cannot be its evidence. Its Side B evidence is the fold: the
+# watch-set files call `watched_files()` and add each path with `.also(`. The
+# shape below is tag's `src/rotate.rs` `with_cache` at tag#10.
+# --------------------------------------------------------------------------
+
+CACHE_MARKER = "// ADR-0523-LIBRARY-WATCHED: yadgar_cache::ValkeyConfig\n"
+
+WITH_CACHE = (
+    CACHE_MARKER
+    + "pub fn with_cache(inputs: Inputs, cache: &crate::cache::Config) -> Inputs {\n"
+    "    cache\n"
+    "        .watched_files()\n"
+    "        .into_iter()\n"
+    "        .fold(inputs, |inputs, path| inputs.also(path))\n"
+    "}\n"
+)
+
+ROTATE_CACHE = ROTATE_LIBRARY + "\n" + WITH_CACHE
+
+# tag's own dependency line: no features, because the crate has none.
+CARGO_CACHE = CARGO_SERVE_TLS + (
+    'yadgar-cache = { git = "https://github.com/yadgarhq/cache.git", tag = "v0.0.5" }\n'
+)
+
+# tag's `src/cache.rs` import: braced, from the crate root, across lines.
+CACHE_IMPORT = (
+    "use yadgar_cache::{\n"
+    "    Bound, Cache, CacheSettings, ConfigError, Epoch, Key, KeyBuilder, Kind, Lookup, Namespace,\n"
+    "    ValkeyConfig,\n"
+    "};\n"
+)
+
+
+def cache_tree(
+    tmp_path: Path,
+    rotate: str = ROTATE_CACHE,
+    cargo: str | None = CARGO_CACHE,
+    cache: str = CACHE_IMPORT,
+    body: str = NO_READS,
+) -> Path:
+    library_tree(tmp_path, body=body, rotate=rotate, cargo=cargo)
+    write(tmp_path, "src/cache.rs", cache)
+    return tmp_path
+
+
+def test_the_cache_material_is_measured_into_the_table():
+    """The four file-naming variables `ValkeyConfig::from_lookup` reads at
+    v0.0.5, and the accessor that returns their paths. Read from the crate."""
+    entry = gate.LIBRARY_MATERIALS["yadgar_cache::ValkeyConfig"]
+    assert entry.crate == "yadgar-cache"
+    assert entry.feature is None
+    assert entry.accessor == "watched_files"
+    assert set(entry.files) == {
+        "VALKEY_TLS_CA_FILE",
+        "VALKEY_TLS_CLIENT_CERT_FILE",
+        "VALKEY_TLS_CLIENT_KEY_FILE",
+        "YADGAR_VALKEY_PASSWORD_FILE",
+    }
+
+
+def test_the_tag_shape_with_a_cache_declaration_passes(tmp_path):
+    run_result = run(cache_tree(tmp_path))
+    assert run_result.returncode == 0, run_result.stderr
+    assert "declares library material `yadgar_cache::ValkeyConfig`" in run_result.stdout
+    assert "yadgar_lifecycle::serve_tls::ServerTls" in run_result.stdout
+
+
+def test_the_cache_declaration_alone_answers_the_zero_read_floor(tmp_path):
+    rotate = ROTATE_CACHE.replace(LIBRARY_MARKER, "")
+    run_result = run(cache_tree(tmp_path, rotate=rotate))
+    assert run_result.returncode == 0, run_result.stderr
+    assert "declared library material(s) yadgar_cache::ValkeyConfig" in run_result.stdout
+
+
+def test_a_cache_declaration_with_no_fold_in_the_watch_set_is_refused(tmp_path):
+    """SIDE B: the watch-set files never call `watched_files()`."""
+    rotate = ROTATE_LIBRARY + "\n" + CACHE_MARKER
+    run_result = run(cache_tree(tmp_path, rotate=rotate))
+    assert run_result.returncode == 1
+    assert "`yadgar_cache::ValkeyConfig`" in run_result.stderr
+    assert "watched_files()" in run_result.stderr
+
+
+def test_a_cache_declaration_whose_paths_are_never_added_is_refused(tmp_path):
+    """Calling the accessor is not folding it: no `.also(` adds a path."""
+    rotate = ROTATE_CACHE.replace("inputs.also(path)", "inputs")
+    run_result = run(cache_tree(tmp_path, rotate=rotate))
+    assert run_result.returncode == 1
+    assert ".also(" in run_result.stderr
+
+
+def test_a_cache_fold_inside_cfg_test_is_not_evidence(tmp_path):
+    rotate = ROTATE_LIBRARY + "\n" + CACHE_MARKER + (
+        "pub fn with_cache(inputs: Inputs) -> Inputs { inputs }\n"
+        "#[cfg(test)]\nmod tests {\n"
+        "    fn fold(i: Inputs, c: &Config) -> Inputs {\n"
+        "        c.watched_files().into_iter().fold(i, |i, p| i.also(p))\n"
+        "    }\n"
+        "}\n"
+    )
+    run_result = run(cache_tree(tmp_path, rotate=rotate))
+    assert run_result.returncode == 1
+    assert "watched_files()" in run_result.stderr
+
+
+def test_a_cache_fold_only_in_a_comment_is_not_evidence(tmp_path):
+    rotate = ROTATE_LIBRARY + "\n" + CACHE_MARKER + (
+        "/// cache.watched_files().into_iter().fold(i, |i, p| i.also(p))\n"
+        "pub fn with_cache(inputs: Inputs) -> Inputs { inputs }\n"
+    )
+    run_result = run(cache_tree(tmp_path, rotate=rotate))
+    assert run_result.returncode == 1
+    assert "watched_files()" in run_result.stderr
+
+
+def test_a_cache_declaration_without_the_crate_is_refused(tmp_path):
+    run_result = run(cache_tree(tmp_path, cargo=CARGO_SERVE_TLS))
+    assert run_result.returncode == 1
+    assert "does not depend on `yadgar-cache`" in run_result.stderr
+
+
+def test_a_cache_dev_dependency_is_refused(tmp_path):
+    cargo = CARGO_SERVE_TLS + (
+        '\n[dev-dependencies]\nyadgar-cache = { git = "x", tag = "v0.0.5" }\n'
+    )
+    run_result = run(cache_tree(tmp_path, cargo=cargo))
+    assert run_result.returncode == 1
+    assert "does not depend on `yadgar-cache`" in run_result.stderr
+
+
+def test_an_optional_cache_dependency_is_refused(tmp_path):
+    cargo = CARGO_CACHE.replace('tag = "v0.0.5" }', 'tag = "v0.0.5", optional = true }')
+    run_result = run(cache_tree(tmp_path, cargo=cargo))
+    assert run_result.returncode == 1
+    assert "marks `yadgar-cache` optional" in run_result.stderr
+
+
+def test_a_renamed_cache_package_is_refused(tmp_path):
+    cargo = CARGO_CACHE.replace('tag = "v0.0.5" }', 'tag = "v0.0.5", package = "evil" }')
+    run_result = run(cache_tree(tmp_path, cargo=cargo))
+    assert run_result.returncode == 1
+    assert "rename of package `evil`" in run_result.stderr
+
+
+def test_a_cache_declaration_without_an_import_is_refused(tmp_path):
+    run_result = run(cache_tree(tmp_path, cache="pub fn nothing() {}\n"))
+    assert run_result.returncode == 1
+    assert "no production source file imports `ValkeyConfig` from `yadgar_cache`" in (
+        run_result.stderr
+    )
+
+
+def test_a_plain_cache_import_is_evidence(tmp_path):
+    run_result = run(cache_tree(tmp_path, cache="use yadgar_cache::ValkeyConfig;\n"))
+    assert run_result.returncode == 0, run_result.stderr
+
+
+def test_an_alias_borrowing_the_cache_name_is_refused(tmp_path):
+    cache = CACHE_IMPORT + "use crate::local::Mine as ValkeyConfig;\n"
+    run_result = run(cache_tree(tmp_path, cache=cache))
+    assert run_result.returncode == 1
+    assert "aliases something `as ValkeyConfig`" in run_result.stderr
+
+
+def test_a_cache_declaration_outside_the_watch_set_files_does_not_count(tmp_path):
+    rotate = ROTATE_CACHE.replace(LIBRARY_MARKER, "").replace(CACHE_MARKER, "")
+    run_result = run(cache_tree(tmp_path, rotate=rotate, body=CACHE_MARKER + NO_READS))
+    assert run_result.returncode == 1
+    assert "JUDGED 0 READS" in run_result.stderr
+
+
+def test_a_cache_declaration_does_not_excuse_an_unmarked_read(tmp_path):
+    body = "fn load(p: &Path) {\n    std::fs::read(p);\n}\n"
+    run_result = run(cache_tree(tmp_path, body=body))
+    assert run_result.returncode == 1
+    assert "src/serve.rs:2" in run_result.stderr
+    assert "no ADR-0523 marker" in run_result.stderr
+
+
+def test_a_cache_submodule_path_is_not_the_table_key(tmp_path):
+    """The key is matched EXACTLY: the re-export path, not the defining module."""
+    rotate = ROTATE_CACHE.replace(
+        "yadgar_cache::ValkeyConfig", "yadgar_cache::config::ValkeyConfig"
+    )
+    run_result = run(cache_tree(tmp_path, rotate=rotate))
+    assert run_result.returncode == 1
+    assert "`yadgar_cache::config::ValkeyConfig` is not a library material" in (
+        run_result.stderr
+    )
+
 # --------------------------------------------------------------------------
 # Test code is not the subject, and the estate's own `File` is not std's.
 # --------------------------------------------------------------------------

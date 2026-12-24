@@ -506,6 +506,16 @@
 # `watch_set` names the material, `Cargo.toml` `[dependencies]` enables the
 # crate's feature (not optional, not renamed), and no local `impl Material`
 # shadows the name. It never excuses an unmarked read in `src/`.
+#
+# A PATHS library has no `impl Material`; it returns the paths it read (yaadgaar
+# 1122: `yadgar-cache`'s `ValkeyConfig::watched_files()`, the Valkey hop's CA,
+# client certificate, client key and password files):
+#
+#   // ADR-0523-LIBRARY-WATCHED: yadgar_cache::ValkeyConfig
+#
+# Its watch-set evidence is the fold instead of a `watch_set` name: production
+# code in the watch-set files calls `watched_files()` and adds each path with
+# `.also(`. The crate has no feature, so only the dependency arms apply.
 - id: boot-reads-watched
   name: ADR-0523 — a boot read is watched, or declared unwatched
   language: script
