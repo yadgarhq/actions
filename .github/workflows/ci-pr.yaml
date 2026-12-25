@@ -1274,7 +1274,11 @@ jobs:
           inner=$(cat <<'INNER'
           set -euo pipefail
           export PGDATA=/tmp/pgdata
+          # UTF8 with the C locale, as CNPG's own bootstrap does. The image sets
+          # no LANG, so a bare initdb picks SQL_ASCII, where VARCHAR(n) counts
+          # bytes (measured: memory-db's 255 two-byte characters failed).
           initdb --username=postgres --pwfile=<(printf ci) \
+            --encoding=UTF8 --locale=C \
             --auth-local=trust --auth-host=scram-sha-256 >/dev/null
           # Port publishing arrives from the bridge gateway, not 127.0.0.1.
           echo "host all all all scram-sha-256" >> "$PGDATA/pg_hba.conf"
@@ -1332,11 +1336,16 @@ jobs:
             exit 1
           fi
           echo "negative probe: a wrong password is refused"
+          encoding=$(psql_host "$YADGAR_TEST_PG_DSN" -c "SHOW server_encoding")
+          if [ "$encoding" != UTF8 ]; then
+            echo "::error::server_encoding is '$encoding', want UTF8"
+            exit 1
+          fi
           psql_host "$YADGAR_TEST_PG_DSN" -c "CREATE DATABASE ci_probe"
           psql_host "$probe_dsn" -c "CREATE EXTENSION vector" -c "CREATE EXTENSION pg_textsearch"
           exts=$(psql_host "$probe_dsn" -c "SELECT string_agg(extname || ' ' || extversion, ', ' ORDER BY extname) FROM pg_extension WHERE extname IN ('vector','pg_textsearch')")
           psql_host "$YADGAR_TEST_PG_DSN" -c "DROP DATABASE ci_probe"
-          echo "PostgreSQL ready at YADGAR_TEST_PG_DSN; extensions: $exts"
+          echo "PostgreSQL ready at YADGAR_TEST_PG_DSN; encoding: $encoding; extensions: $exts"
           echo "- PostgreSQL ready after ${waited}s; extensions: $exts" >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

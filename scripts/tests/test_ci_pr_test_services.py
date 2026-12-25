@@ -156,3 +156,13 @@ def test_postgres_step_pulls_with_a_bounded_retry_and_clears_a_stale_container()
     rm = run.index("docker rm -f yadgar-ci-postgres >/dev/null 2>&1 || true")
     start = run.index("docker run -d --name yadgar-ci-postgres")
     assert pull < start and rm < start
+
+
+def test_postgres_is_initialised_utf8_as_cnpg_does():
+    # The CNPG image sets no LANG, so a bare initdb picks SQL_ASCII, where
+    # VARCHAR(n) counts bytes: memory-db's 255 two-byte characters fail. CNPG's
+    # own bootstrap is UTF8 with the C locale, and production is CNPG.
+    run = pg_step()["run"]
+    assert "--encoding=UTF8 --locale=C" in run
+    assert "SHOW server_encoding" in run
+    assert re.search(r'if \[ "\$encoding" != UTF8 \]; then', run)
