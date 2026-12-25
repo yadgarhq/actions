@@ -25,11 +25,23 @@ ARG BASE=ghcr.io/cloudnative-pg/postgresql:17.12-standard-trixie@sha256:dc2d793b
 
 FROM ${BASE} AS build
 
-# pg_textsearch v1.7.0, tag commit 25544c4f1f4d31a742b8fa85bf868470aa822ede,
-# from the release asset (not the /archive/ tarball, whose bytes GitHub does
-# not promise to keep stable). PostgreSQL License.
-ARG PG_TEXTSEARCH_VERSION=1.7.0
-ARG PG_TEXTSEARCH_SHA256=ea7e28e3ce42c78a6b428bb5ba8fff9b4be420fd2d6a7498c2fb28209ea00dd6
+# pg_textsearch v1.6.1 (released 2026-12-05), from the release asset (not the
+# /archive/ tarball, whose bytes GitHub does not promise to keep stable).
+# PostgreSQL License.
+#
+# THE SHA256 IS THE PIN. The tag commit is 857aa8e74cee744a7893a19d67281517011c64f8,
+# recorded here for provenance only: the build never checks it, and the
+# checksum below is what refuses any other bytes.
+#
+# AN AGE EXCEPTION, RECORDED IN yaadgaar #729. v1.6.1 was 20 days old when
+# pinned: past the 7-day Dependabot cooldown, short of the informal 30-day
+# practice. The neighbours are worse: v1.6.0 has the concurrent-VACUUM bug
+# that v1.6.1 fixes (standalone scoring could read reclaimed segment pages),
+# and v1.7.0 writes an index format older versions cannot read, so moving to
+# it is one-way. Bump to 1.7.x on or after 2027-01-23, and read its
+# UPGRADING.md first.
+ARG PG_TEXTSEARCH_VERSION=1.6.1
+ARG PG_TEXTSEARCH_SHA256=bf4770a05137419ff94e8bde451c28b7b08aa8d8aa195b3a0a0bc1cb95b62746
 # The server package's exact version in the base, read with `dpkg -l
 # postgresql-17`. PGDG keeps only the newest minor in its main suite, so this
 # pin fails loudly once 17.13 lands, which is the signal to bump the base.
