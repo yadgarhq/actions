@@ -39,7 +39,6 @@ PG_IMAGE = (
     "@sha256:4d4962a4017d73da265455ef63442c77d6125aaa2a854f21cb0705e30440d2de"
 )
 PG_STEP = "start PostgreSQL 17 with pgvector and pg_textsearch (yaadgaar 1021)"
-DIGEST = re.compile(r"^[a-z0-9./_-]+@sha256:[0-9a-f]{64}$")
 
 
 def job():
@@ -74,7 +73,6 @@ def test_postgres_is_not_a_service_container():
 def test_postgres_image_is_the_extension_image_pinned_by_digest():
     step = pg_step()
     assert step["env"]["PG_IMAGE"] == PG_IMAGE
-    assert DIGEST.match(PG_IMAGE.replace(":17.12-202612251511", ""))
     line = next(l for l in WORKFLOW.read_text().splitlines() if PG_IMAGE in l)
     assert re.search(r"# 17\.12 .*pg_textsearch 1\.6\.1.*pgvector 1\.0\.0", line), line
 
@@ -102,7 +100,9 @@ def test_postgres_step_fails_closed():
     assert isinstance(step.get("timeout-minutes"), int) and step["timeout-minutes"] <= 5
     assert run.lstrip().startswith("set -euo pipefail")
     assert re.search(r'-ge 60 \]; then', run), "the wait must be bounded"
-    assert "exit 1" in run
+    # One `exit 1` per fail path: init log, readiness, preload, the wrong
+    # password connecting, and the pull retry giving up.
+    assert run.count("exit 1") >= 5, run.count("exit 1")
     assert "ON_ERROR_STOP=1" in run
     assert "CREATE EXTENSION vector" in run
     assert "CREATE EXTENSION pg_textsearch" in run
@@ -131,3 +131,28 @@ def test_every_service_runs_unconditionally():
     for name, svc in services().items():
         assert "if" not in svc, f"service {name} must not be conditional"
     assert set(services()) >= {"mariadb", "valkey"}
+
+
+def test_postgres_step_requires_a_password_on_tcp():
+    run = pg_step()["run"]
+    assert "--auth-host=scram-sha-256" in run
+    assert 'echo "host all all all scram-sha-256"' in run
+    # And proves it: the DSN with a wrong password must NOT connect.
+    assert "postgres:wrong@" in run
+    assert re.search(r"if psql_host [^\n]*wrong_dsn[^\n]*; then", run), "the negative probe must fail the step when it connects"
+
+
+def test_postgres_init_start_listens_on_no_tcp():
+    # TCP answers only after `createdb ci`, so readiness means `ci` exists.
+    run = pg_step()["run"]
+    assert "-c listen_addresses='' -c unix_socket_directories=/tmp" in run
+
+
+def test_postgres_step_pulls_with_a_bounded_retry_and_clears_a_stale_container():
+    run = pg_step()["run"]
+    pull = re.search(r'docker pull[^\n]*"\$PG_IMAGE"', run).start()
+    assert re.search(r"for i in 1 2 3; do", run)
+    assert '[ "$i" = 3 ] && exit 1' in run
+    rm = run.index("docker rm -f yadgar-ci-postgres >/dev/null 2>&1 || true")
+    start = run.index("docker run -d --name yadgar-ci-postgres")
+    assert pull < start and rm < start

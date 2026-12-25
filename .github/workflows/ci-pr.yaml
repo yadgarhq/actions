@@ -1287,6 +1287,14 @@ jobs:
             -c shared_preload_libraries=pg_textsearch
           INNER
           )
+          # Bounded (yaadgaar 320): a stalled registry fails the step, not the
+          # 45-minute job.
+          for i in 1 2 3; do
+            timeout 120 docker pull -q "$PG_IMAGE" >/dev/null && break
+            [ "$i" = 3 ] && exit 1
+            sleep 10
+          done
+          docker rm -f yadgar-ci-postgres >/dev/null 2>&1 || true
           docker run -d --name yadgar-ci-postgres -p 127.0.0.1:5432:5432 \
             --entrypoint /bin/bash "$PG_IMAGE" -c "$inner" >/dev/null
 
@@ -1317,6 +1325,13 @@ jobs:
             echo "::error::shared_preload_libraries is '$preload', want pg_textsearch"
             exit 1
           fi
+          # The password is checked: the same DSN with a wrong one must fail.
+          wrong_dsn="${YADGAR_TEST_PG_DSN/postgres:ci@/postgres:wrong@}"
+          if psql_host "$wrong_dsn" -c "SELECT 1" >/dev/null 2>&1; then
+            echo "::error::PostgreSQL accepted a wrong password over TCP"
+            exit 1
+          fi
+          echo "negative probe: a wrong password is refused"
           psql_host "$YADGAR_TEST_PG_DSN" -c "CREATE DATABASE ci_probe"
           psql_host "$probe_dsn" -c "CREATE EXTENSION vector" -c "CREATE EXTENSION pg_textsearch"
           exts=$(psql_host "$probe_dsn" -c "SELECT string_agg(extname || ' ' || extversion, ', ' ORDER BY extname) FROM pg_extension WHERE extname IN ('vector','pg_textsearch')")
