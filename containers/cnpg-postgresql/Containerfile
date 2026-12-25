@@ -19,8 +19,9 @@
 # Barman Cloud binaries: backups go through the Barman Cloud plugin.
 #
 # THE DIGEST IS THE INDEX, NOT THE amd64 CHILD (same rule as estate-runner).
-# Bumping it is a deliberate edit; the weekly rebuild does not move it. A bump
-# that changes the PostgreSQL minor must move PG_DEV_VERSION below with it.
+# Bumping it is a deliberate edit; no rebuild moves it. `cnpg-base-refresh.yaml`
+# proposes the bump as a pull request when CNPG's `17-standard-trixie` moves,
+# and moves PG_DEV_VERSION below with it (`scripts/cnpg_base.py`; yaadgaar 1158).
 ARG BASE=ghcr.io/cloudnative-pg/postgresql:17.12-standard-trixie@sha256:dc2d793bc3dcadc6b956ebe666f0f16e56e8112feda6d3940b9f7d6f37cd7e8b
 
 FROM ${BASE} AS build

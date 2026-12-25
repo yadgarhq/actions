@@ -1,0 +1,161 @@
+name: cnpg-base-refresh
+
+# Yaadgaar 1158. The refresh path for the cnpg-postgresql base image.
+#
+# `containers/cnpg-postgresql/Containerfile` pins CNPG's image by index digest
+# in `ARG BASE` and compiles pg_textsearch against
+# `postgresql-server-dev-17=${PG_DEV_VERSION}`. Dependabot cannot read
+# `FROM ${BASE}`, and `cnpg-postgresql-image.yaml` has no schedule by design,
+# so nothing else notices a new CNPG `17-standard-trixie`. PGDG keeps only the
+# newest minor: once the base moves to a new minor, the pinned dev package is
+# gone and every rebuild fails until BASE and PG_DEV_VERSION move together.
+#
+# `detect` holds no secret. It compares the pin with the index ghcr.io serves
+# for `17-standard-trixie`, reads `postgresql-17` from both images with
+# `dpkg-query`, and runs `parity` on the pin. `propose` runs only when the tag
+# moved: it opens or refreshes ONE signed App pull request on
+# `cnpg-base/<MM.mm>-<12 hex>` that moves exactly the BASE and PG_DEV_VERSION
+# lines (`scripts/cnpg_base.py`). The App token, not GITHUB_TOKEN, opens it, so
+# `cnpg-postgresql-image.yaml` runs on that pull request and proves the new
+# base. A PERSON MERGES IT: no sweeper kind admits a `cnpg-base/` branch.
+#
+# DRY UNLESS ARMED. `cnpg_base.py mode` says `live=true` for the schedule, or
+# for a dispatch from main with `dry_run` false, only while `classes.json`
+# `cnpg_base.live` is true. A dry run mints a read-only token and writes
+# nothing. Its token is scoped to this repository, `contents` and
+# `pull_requests` only: the commit touches no workflow file.
+#
+# ROLLBACK: set `cnpg_base.live` false (or disable this workflow) and close the
+# open `cnpg-base/` pull requests. Nothing was merged by this workflow.
+on:
+  schedule:
+    - cron: "23 5 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "report only; write nothing (live needs main and cnpg_base.live)"
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: cnpg-base-refresh
+  cancel-in-progress: false
+
+jobs:
+  detect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.detect.outputs.changed }}
+      digest: ${{ steps.detect.outputs.digest }}
+      measured: ${{ steps.upstream.outputs.measured }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: does 17-standard-trixie serve another index than the pin
+        id: detect
+        run: python3 -E -s scripts/cnpg_base.py detect
+
+      # The package version of the new base names the minor its tag must carry
+      # and the PG_DEV_VERSION it needs. Read from the index digest, so the
+      # image measured is the image proposed.
+      - name: postgresql-17 in the new base
+        id: upstream
+        if: steps.detect.outputs.changed == 'true'
+        env:
+          REF: ${{ steps.detect.outputs.upstream }}
+        run: |
+          set -euo pipefail
+          measured=$(docker run --rm --pull always --network none --entrypoint dpkg-query "$REF" -W -f '${Version}' postgresql-17)
+          echo "postgresql-17 in ${REF}: ${measured}"
+          echo "measured=${measured}" >> "$GITHUB_OUTPUT"
+
+      # PARITY ON MAIN. Last, so a drifted pin still lets `propose` run: the
+      # bump is what fixes it.
+      - name: PG_DEV_VERSION is the pinned base's postgresql-17
+        env:
+          REF: ${{ steps.detect.outputs.pinned }}
+        run: |
+          set -euo pipefail
+          measured=$(docker run --rm --pull always --network none --entrypoint dpkg-query "$REF" -W -f '${Version}' postgresql-17)
+          python3 -E -s scripts/cnpg_base.py parity --measured "$measured"
+
+  propose:
+    needs: detect
+    if: ${{ !cancelled() && needs.detect.outputs.changed == 'true' && needs.detect.outputs.measured != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: live or dry
+        id: mode
+        env:
+          EVENT: ${{ github.event_name }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          REF: ${{ github.ref }}
+        run: python3 -E -s scripts/cnpg_base.py mode
+
+      - name: is the release App configured here
+        env:
+          CLIENT_ID: ${{ secrets.RELEASE_APP_CLIENT_ID }}
+          APP_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$CLIENT_ID" ] || [ -z "$APP_KEY" ]; then
+            echo "::error::RELEASE_APP_CLIENT_ID and RELEASE_APP_PRIVATE_KEY must both be set"
+            exit 1
+          fi
+
+      # THIS REPOSITORY ONLY, BY ITS LITERAL NAME: a schedule event carries no
+      # repository object, and an empty `repositories:` beside `owner:` would
+      # mint for every repository. A dry run holds no write permission.
+      - name: mint the read token for this repository
+        id: app-read
+        if: steps.mode.outputs.live != 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: actions
+          permission-contents: read
+          permission-pull-requests: read
+      - name: mint the write token for this repository
+        id: app-write
+        if: steps.mode.outputs.live == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: actions
+          permission-contents: write
+          permission-pull-requests: write
+
+      # The Containerfile is read at the tip of main through the API, never
+      # from this checkout: the commit is laid over the tip's tree.
+      - name: open or refresh the pull request
+        env:
+          GH_TOKEN: ${{ steps.app-write.outputs.token || steps.app-read.outputs.token }}
+          LIVE: ${{ steps.mode.outputs.live }}
+          OWNER: ${{ github.repository_owner }}
+          DIGEST: ${{ needs.detect.outputs.digest }}
+          MEASURED: ${{ needs.detect.outputs.measured }}
+        run: |
+          set -euo pipefail
+          args=(run --owner "$OWNER" --digest "$DIGEST" --measured "$MEASURED")
+          if [ "$LIVE" = true ]; then
+            args+=(--live)
+          fi
+          python3 -E -s scripts/cnpg_base.py "${args[@]}"

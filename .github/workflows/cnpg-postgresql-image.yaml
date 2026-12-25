@@ -23,8 +23,9 @@
 # NO WEEKLY REBUILD, and that is not an omission. The base is digest-pinned and
 # the final stage adds three paths to it and runs nothing, so a rebuild
 # produces the same operand. The security refresh for this image is a bump of
-# the base digest, made as a deliberate edit when CNPG publishes a new
-# `17.x-standard-trixie`.
+# the base digest. `cnpg-base-refresh.yaml` proposes it as an App pull request
+# when CNPG's `17-standard-trixie` moves (yaadgaar 1158), and this workflow
+# proves it on that pull request.
 #
 # THE TAG STARTS WITH THE POSTGRESQL VERSION, because CloudNativePG reads the
 # major version from the `imageName` tag and refuses a tag that does not start
@@ -111,6 +112,17 @@ jobs:
               echo "publish=false"
             fi
           } >> "$GITHUB_OUTPUT"
+
+      # PARITY (yaadgaar 1158): PGDG keeps only the newest minor, so
+      # PG_DEV_VERSION must be the pinned base's own `postgresql-17`. A bump
+      # that moves one without the other is red here, before the build.
+      - name: PG_DEV_VERSION is the pinned base's postgresql-17
+        env:
+          BASE: ${{ steps.v.outputs.base }}
+        run: |
+          set -euo pipefail
+          measured=$(docker run --rm --pull always --network none --entrypoint dpkg-query "$BASE" -W -f '${Version}' postgresql-17)
+          python3 -E -s scripts/cnpg_base.py parity --measured "$measured"
 
       # LEDGER 1756 S2b and yaadgaar 565, as in `estate-runner-image.yaml`:
       # trivy comes from `versions.yaml`, installed from the release tarball
