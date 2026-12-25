@@ -2,8 +2,8 @@
   "source": {
     "repository": "yadgarhq/docs",
     "path": "plans/adr-0705-knob-classification.md",
-    "commit": "f2bd76b3c6ffd9f0a3e03761bc5f967c84227c54",
-    "sha256": "9ddc31e8492e7f427025186ba3d610bf710c85eb7bd9cfeab8a208bc71c7f12d"
+    "commit": "2889a80024b0d910ea329293144eb79005ccce30",
+    "sha256": "3a18ee4ad38231a0776400c754e0b3ab4f7dfcc61fb35f3380a9b51ecc002705"
   },
   "charts": {
     "gateway": {
@@ -279,11 +279,13 @@
         "database.engineMaxConnections",
         "database.engineOperatorReserve",
         "database.idleTimeoutSeconds",
+        "database.instance.extensions",
         "database.instance.image",
         "database.instance.replicas",
         "database.instance.resources.limits.memory",
         "database.instance.resources.requests.cpu",
         "database.instance.resources.requests.memory",
+        "database.instance.sharedPreloadLibraries",
         "database.maxConnections",
         "database.maxLifetimeSeconds",
         "database.passwordSecret",

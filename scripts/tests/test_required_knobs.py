@@ -58,18 +58,18 @@ def test_the_shipped_list_is_generated_from_the_vendored_plan_rows():
 
 
 def test_every_plan_row_is_accounted_for():
-    # 845 rows in thirteen per-chart tables at docs f2bd76b (tag P7 added `tag`, `tag-db`
+    # 847 rows in thirteen per-chart tables at docs 2889a80 (tag P7 added `tag`, `tag-db`
     # and the gateway `tag.*` rows, then the 13 cache and Valkey rows of `tag`; memory P7 added the 62 rows
-    # of `memory-db`). A row the parser cannot read
+    # of `memory-db`, and memory M24 two more). A row the parser cannot read
     # is an error, never a dropped row.
     rows = required_knobs.rows(FIXTURE.read_text(encoding="utf-8"))
-    assert len(rows) == 845
+    assert len(rows) == 847
     by_section = {}
     for section, _, _ in rows:
         by_section[section] = by_section.get(section, 0) + 1
     assert by_section == {
         "gateway": 93, "iam": 67, "iam-db": 63, "task": 46, "task-db": 63,
-        "project": 46, "project-db": 63, "tag": 60, "tag-db": 64, "memory-db": 62,
+        "project": 46, "project-db": 63, "tag": 60, "tag-db": 64, "memory-db": 64,
         "platform": 163, "chart": 30, "seeder": 25,
     }
     required = sum(1 for _, _, klass in rows if klass.startswith("R-"))
@@ -117,6 +117,15 @@ def test_the_tag_cache_knobs_are_classified():
         "valkey.tls.clientCertSecret", "valkey.tls.clientCertSecretKey", "valkey.tls.clientKeySecretKey",
     ):
         assert key in tag["default_ok"], key
+
+
+def test_the_memory_db_extension_knobs_are_default_ok():
+    # memory M24 (ADR-1821): the preload and the extensions the chart creates are
+    # DEFAULT-OK, so arm (a) never gates them.
+    memory_db = required_knobs.knobs(FIXTURE.read_text(encoding="utf-8"))["memory-db"]
+    for key in ("database.instance.sharedPreloadLibraries", "database.instance.extensions"):
+        assert key in memory_db["default_ok"], key
+        assert key not in memory_db["required"], key
 
 
 def test_the_memory_db_knobs_follow_the_tag_db_knobs():
