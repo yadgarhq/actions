@@ -134,6 +134,15 @@ def test_a_same_minor_rebuild_with_a_new_package_revision_moves_both():
     assert len(changed_lines(REAL, out)) == 2
 
 
+def test_minors_order_as_numbers_not_strings():
+    """17.9 -> 17.10 is an upgrade; a string compare would call it a downgrade."""
+    text = REAL.replace(f"postgresql:{MINOR}-standard-trixie@", f"postgresql:{MAJOR}.9-standard-trixie@")
+    text = text.replace(f"ARG PG_DEV_VERSION={DEV}", f"ARG PG_DEV_VERSION={MAJOR}.9-1.pgdg13+1")
+    assert cb.read_pins(text)[0] == f"{MAJOR}.9"
+    out = cb.bump(text, NEW, f"{MAJOR}.10-1.pgdg13+1")
+    assert cb.read_pins(out) == (f"{MAJOR}.10", NEW, f"{MAJOR}.10-1.pgdg13+1")
+
+
 def test_a_downgrade_or_another_major_is_refused():
     with pytest.raises(repin.Refusal):
         cb.bump(REAL, NEW, f"{MAJOR}.{MIN - 1}-1.pgdg13+1")
@@ -141,7 +150,8 @@ def test_a_downgrade_or_another_major_is_refused():
         cb.bump(REAL, NEW, f"{MAJOR + 1}.0-1.pgdg13+1")
 
 
-@pytest.mark.parametrize("digest", ["sha256:short", "c" * 64, "", None])
+@pytest.mark.parametrize("digest", ["sha256:short", "c" * 64, "", None,
+                                    "sha256:" + "c" * 64 + "x", "sha256:" + "c" * 64 + "\nX"])
 def test_a_digest_that_is_not_64_hex_is_refused(digest):
     with pytest.raises(repin.Refusal):
         cb.bump(REAL, digest, NEW_PKG)
@@ -252,6 +262,8 @@ def test_a_missing_tag_is_none_and_any_other_error_is_a_refusal():
     ("application/vnd.oci.image.manifest.v1+json", NEW),
     (cb.INDEX_TYPES[0], "sha256:short"),
     (cb.INDEX_TYPES[0], ""),
+    (cb.INDEX_TYPES[0], "sha256:" + "c" * 64 + "x"),
+    (cb.INDEX_TYPES[0], "sha256:" + "c" * 64 + "\nX"),
 ])
 def test_a_single_arch_manifest_or_a_bad_digest_is_refused(kind, digest):
     with pytest.raises(repin.Refusal):
@@ -389,6 +401,10 @@ def test_a_measured_version_in_another_shape_writes_nothing():
     ("schedule", "", "refs/heads/main", True, True),
     ("workflow_dispatch", "false", "refs/heads/main", True, True),
     ("workflow_dispatch", "true", "refs/heads/main", True, False),
+    # only the literal "false" is live: an empty or odd value stays dry (fail closed)
+    ("workflow_dispatch", "", "refs/heads/main", True, False),
+    ("workflow_dispatch", "yes", "refs/heads/main", True, False),
+    ("workflow_dispatch", "False", "refs/heads/main", True, False),
     ("schedule", "", "refs/heads/main", False, False),
     ("workflow_dispatch", "false", "refs/heads/main", False, False),
     ("workflow_dispatch", "false", "refs/heads/feature", True, False),
