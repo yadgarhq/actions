@@ -85,7 +85,14 @@ SETS_PYTHON = re.compile(
 # The sites measured on 2026-11-05, per file: a regex that matched nothing in
 # one file must not hide behind the count of another. `seed-declaration.yaml`
 # joined in yaadgaar 656: it is a `workflow_call`, so it runs in consumers.
-MIN_SITES = {"ci-pr.yaml": 20, "ci-release.yaml": 4, "seed-declaration.yaml": 3, "sweep.yaml": 10}
+# `cnpg-postgresql-image.yaml` joined scanned from its first commit (yaadgaar 1129).
+MIN_SITES = {
+    "ci-pr.yaml": 20,
+    "ci-release.yaml": 4,
+    "cnpg-postgresql-image.yaml": 2,
+    "seed-declaration.yaml": 3,
+    "sweep.yaml": 10,
+}
 # The workflows not scanned yet, each with the yaadgaar task that adds it to
 # MIN_SITES. Move a file across one at a time; never add one here to make a
 # red go away.

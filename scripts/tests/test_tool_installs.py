@@ -54,6 +54,7 @@ EXPECTED = {
     ("ci-release.yaml", "TRIVY_VERSION"),
     ("base-images.yaml", "TRIVY_VERSION"),
     ("estate-runner-image.yaml", "TRIVY_VERSION"),
+    ("cnpg-postgresql-image.yaml", "TRIVY_VERSION"),
 }
 
 READ = re.compile(r"^\$\{\{\s*(?:needs\.[\w-]+|steps\.[\w-]+)\.outputs\.([\w-]+)\s*\}\}$")

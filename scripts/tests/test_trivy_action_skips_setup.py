@@ -32,6 +32,7 @@ EXPECTED = {
     "ci-release.yaml": 1,
     "base-images.yaml": 1,
     "estate-runner-image.yaml": 2,
+    "cnpg-postgresql-image.yaml": 2,
 }
 
 
@@ -146,7 +147,7 @@ def resolves_to_tool_versions(expr, job_id, jobs, steps, before):
 
 def test_every_known_install_step_is_scanned():
     """One install per trivy-action job; a rename would otherwise pass over zero."""
-    assert len(INSTALLS) == len({(n, j) for n, j, _i, _s in FOUND}) == 4
+    assert len(INSTALLS) == len({(n, j) for n, j, _i, _s in FOUND}) == 5
 
 
 @pytest.mark.parametrize("name,job,jobs,index,steps", INSTALLS, ids=INSTALL_IDS)
