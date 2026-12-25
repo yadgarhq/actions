@@ -1,0 +1,326 @@
+# The cnpg-postgresql operand image: CloudNativePG's PostgreSQL 17 plus
+# pg_textsearch (ADR-1638; yaadgaar #1129). See
+# `containers/cnpg-postgresql/Containerfile` for what is in it and why.
+#
+# ITS OWN WORKFLOW, NOT A LEG OF `base-images.yaml`, for the reason
+# `estate-runner-image.yaml` gives at length: the base is somebody else's
+# published image, and `base-images.yaml` gates `exit-code: 1` on every
+# CRITICAL/HIGH the image carries, including the base's own. That would make
+# this leg's colour a function of upstream's Debian layer. The gate here is
+# `scripts/scan_delta.py`: red only when OUR layers add a finding the pinned
+# base did not carry.
+#
+# IT RUNS ON PULL REQUESTS, unlike the other two image workflows, and stops
+# before the registry there. The image is a database server that the memory
+# and wiki stores boot on, and `containers/cnpg-postgresql/test.sh` boots it,
+# creates both extensions and runs a BM25 and a vector query. A change to the
+# Containerfile is proven on the pull request that makes it, not after merge.
+#
+# NO WEEKLY REBUILD, and that is not an omission. The base is digest-pinned and
+# the final stage adds three paths to it and runs nothing, so a rebuild
+# produces the same operand. The security refresh for this image is a bump of
+# the base digest, made as a deliberate edit when CNPG publishes a new
+# `17.x-standard-trixie`.
+#
+# THE TAG STARTS WITH THE POSTGRESQL VERSION, because CloudNativePG reads the
+# major version from the `imageName` tag and refuses a tag that does not start
+# with one. The dated tag is `<MM.mm>-<YYYYMMDDhhmm>`, the shape CNPG's own
+# images use; a Cluster pins it together with the digest.
+name: cnpg-postgresql image
+
+on:
+  pull_request:
+    paths:
+      [
+        containers/cnpg-postgresql/**,
+        .github/workflows/cnpg-postgresql-image.yaml,
+      ]
+  push:
+    branches: [main]
+    paths:
+      [
+        containers/cnpg-postgresql/**,
+        .github/workflows/cnpg-postgresql-image.yaml,
+      ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A SECOND REGISTRY WRITE NEEDS A LOCK, as in the other two image workflows:
+# promoting `:latest` follows the push, so two overlapping runs could leave the
+# tag on a digest neither signed. `cancel-in-progress: false`, because a run
+# killed between `push` and `sign` leaves a published, unsigned image. The
+# group is per ref, so pull requests do not queue behind `main`.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE: cnpg-postgresql
+  CONTEXT: containers/cnpg-postgresql
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # `packages: write` and `id-token: write` are used only by the steps gated
+    # on `github.event_name != 'pull_request'`. One job rather than two because
+    # the equality assertion below rests on the push reusing the buildx cache
+    # the scanned build filled in this same job.
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The base reference and its PostgreSQL version are read out of the
+      # Containerfile rather than restated here: two copies of a pin drift.
+      - name: the pinned base and the tag it implies
+        id: v
+        run: |
+          set -euo pipefail
+          ref=$(sed -n 's|^ARG BASE=\(.*\)$|\1|p' "$CONTEXT/Containerfile")
+          pg=$(printf '%s' "$ref" | sed -n 's|^[^:]*:\([0-9][0-9]*\.[0-9][0-9]*\)-.*$|\1|p')
+          [[ "$ref" =~ @sha256:[0-9a-f]{64}$ ]] || { echo "::error::ARG BASE is not digest-pinned: '${ref}'"; exit 1; }
+          [[ "$pg" =~ ^[0-9]+\.[0-9]+$ ]] || { echo "::error::no MM.mm PostgreSQL version in the base tag: '${ref}'"; exit 1; }
+          {
+            echo "base=$ref"
+            echo "tag=${pg}-$(date -u +%Y%m%d%H%M)"
+          } >> "$GITHUB_OUTPUT"
+
+      # LEDGER 1756 S2b and yaadgaar 565, as in `estate-runner-image.yaml`:
+      # trivy comes from `versions.yaml`, installed from the release tarball
+      # checked against its sha256 before anything is unpacked as root.
+      - name: the tool versions this job installs (versions.yaml)
+        id: versions
+        run: python3 -E -s scripts/tool_versions.py versions.yaml >> "$GITHUB_OUTPUT"
+
+      - name: install trivy
+        env:
+          TRIVY_VERSION: ${{ steps.versions.outputs.trivy }}
+          TRIVY_SHA256: ${{ steps.versions.outputs.trivy_sha256 }}
+        run: |
+          set -euo pipefail
+          SHA256="$TRIVY_SHA256"
+          [[ "$SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::trivy sha256 from versions.yaml is not 64 lowercase hex: '${SHA256}'"; exit 1; }
+          file="$RUNNER_TEMP/trivy.tar.gz"
+          curl -sSfL --retry 3 --retry-all-errors -o "$file" "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          echo "${SHA256}  ${file}" | sha256sum -c -
+          sudo tar -xzf "$file" -C /usr/local/bin trivy
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: github.event_name != 'pull_request'
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: scan the base
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          skip-setup-trivy: true
+          scan-type: image
+          image-ref: ${{ steps.v.outputs.base }}
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "0"
+          format: json
+          output: base-scan.json
+          version: v${{ steps.versions.outputs.trivy }}
+
+      # BUILT LOCALLY FIRST, NOT PUSHED: the test and the gate below both run
+      # before anything reaches the registry.
+      - id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ env.CONTEXT }}
+          file: ${{ env.CONTEXT }}/Containerfile
+          push: false
+          load: true
+          tags: ${{ env.IMAGE }}:candidate
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+
+      # THE FUNCTIONAL GATE. Boots the candidate with pg_textsearch preloaded,
+      # creates both extensions, builds a bm25 and an hnsw index and checks the
+      # top hit of one query on each. No mount, no network.
+      - name: the candidate boots and serves BM25 and vector queries
+        env:
+          ENGINE: docker
+        run: containers/cnpg-postgresql/test.sh "${IMAGE}:candidate"
+
+      - name: scan the candidate
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          skip-setup-trivy: true
+          scan-type: image
+          image-ref: ${{ env.IMAGE }}:candidate
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "0"
+          format: json
+          output: image-scan.json
+          version: v${{ steps.versions.outputs.trivy }}
+
+      - name: our layers must add no new CRITICAL or HIGH
+        run: python3 -E -s scripts/scan_delta.py base-scan.json image-scan.json
+
+      # EVERYTHING BELOW PUBLISHES, AND NONE OF IT RUNS ON A PULL REQUEST.
+      #
+      # THE DATED TAG ALONE. `:latest` is promoted further down, after the
+      # equality has been asserted and the digest signed.
+      - id: push
+        if: github.event_name != 'pull_request'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ env.CONTEXT }}
+          file: ${{ env.CONTEXT }}/Containerfile
+          push: true
+          tags: |
+            ${{ env.REGISTRY }}/${{ github.repository_owner }}/${{ env.IMAGE }}:${{ steps.v.outputs.tag }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+
+      # THE EQUALITY THE GATES REST ON (ADR-0587), the same check and the same
+      # three messages as `estate-runner-image.yaml`: the test and the scan read
+      # the local candidate, and what reaches the registry is a second build.
+      - name: the published manifest must commit to the tested candidate
+        if: github.event_name != 'pull_request'
+        env:
+          REF: ${{ env.REGISTRY }}/${{ github.repository_owner }}/${{ env.IMAGE }}
+          BUILT: ${{ steps.build.outputs.digest }}
+          PUSHED: ${{ steps.push.outputs.digest }}
+        run: |
+          set -euo pipefail
+
+          for pair in "build:$BUILT" "push:$PUSHED"; do
+            step=${pair%%:*}
+            digest=${pair#*:}
+            if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::the ${step} step produced no usable digest: '${digest}'"
+              exit 1
+            fi
+          done
+
+          if ! raw=$(docker buildx imagetools inspect --raw "${REF}@${PUSHED}"); then
+            echo "::error::could not read back the manifest just pushed at ${PUSHED}."
+            echo "::error::That is a registry or credential fault and says NOTHING about whether the tested image is the published one."
+            exit 1
+          fi
+
+          if printf '%s' "$raw" | jq -e 'has("manifests")' >/dev/null; then
+            children=$(printf '%s' "$raw" | jq -r '.manifests[] | select(.annotations["vnd.docker.reference.type"] == null) | .digest')
+          else
+            children=$PUSHED
+          fi
+
+          if ! printf '%s\n' "$children" | grep -Fqx "$BUILT"; then
+            echo "::error::the published manifest does not commit to the tested candidate."
+            echo "::error::tested ${BUILT}; published ${PUSHED} carries [${children//$'\n'/ }]."
+            echo "::error::latest is NOT promoted, and the dated tag now holds bytes nothing tested."
+            exit 1
+          fi
+          echo "the published manifest commits to the tested candidate: ${BUILT}"
+
+      - name: SBOM
+        if: github.event_name != 'pull_request'
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: "${{ env.REGISTRY }}/${{ github.repository_owner }}/${{ env.IMAGE }}@${{ steps.push.outputs.digest }}"
+          upload-artifact: true
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        if: github.event_name != 'pull_request'
+      - name: sign
+        if: github.event_name != 'pull_request'
+        env:
+          SIGNED: ${{ env.REGISTRY }}/${{ github.repository_owner }}/${{ env.IMAGE }}@${{ steps.push.outputs.digest }}
+        run: cosign sign --yes "$SIGNED"
+
+      # `:latest` is for humans and the anonymous-pull check below. CNPG cannot
+      # use it (no PostgreSQL version in the tag); a Cluster pins the dated tag
+      # and the digest. The read-back asserts the copy did not re-serialise the
+      # index into a digest the signature does not cover.
+      - name: promote :latest to the signed digest
+        if: github.event_name != 'pull_request'
+        env:
+          REF: ${{ env.REGISTRY }}/${{ github.repository_owner }}/${{ env.IMAGE }}
+          PUSHED: ${{ steps.push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          docker buildx imagetools create -t "${REF}:latest" "${REF}@${PUSHED}"
+
+          promoted=$(docker buildx imagetools inspect "${REF}:latest" --format '{{.Manifest.Digest}}')
+          if [ "$promoted" != "$PUSHED" ]; then
+            echo "::error::the latest tag resolves to ${promoted}, not the signed ${PUSHED}."
+            echo "::error::The tag has MOVED and the signature does not cover what it points at."
+            exit 1
+          fi
+          echo "latest -> ${PUSHED}"
+
+      # The kubelet pulls this anonymously (no imagePullSecrets in the memory-db
+      # chart), so a private package is an ImagePullBackOff nobody is told
+      # about. Same mechanism and the same three failure channels as
+      # `estate-runner-image.yaml`, including its full `Accept` list.
+      - name: verify an adopter can pull this, anonymously
+        if: github.event_name != 'pull_request'
+        env:
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          if ! body=$(curl -sS "https://ghcr.io/token?scope=repository:${OWNER}/${IMAGE}:pull" 2>/dev/null); then
+            echo "::error::could not reach ghcr.io to ask for an anonymous pull token."
+            echo "::error::That is a network fault and says NOTHING about this package's visibility."
+            exit 1
+          fi
+          # jq, not `python3 -c`: `test_ci_pr_python_flags.py` scans this file
+          # and admits no `-c` site. `.token // ""` is `.get("token") or ""`.
+          if ! token=$(printf '%s' "$body" | jq -er 'if type == "object" then (.token // "") else error("not an object") end'); then
+            echo "::error::ghcr.io answered the token endpoint with something that is not a JSON object."
+            echo "::error::That is a transport or proxy fault and says NOTHING about this package's visibility."
+            exit 1
+          fi
+          code=000
+          if [ -n "$token" ]; then
+          code=$(curl -sS -o /dev/null -w '%{http_code}' \
+                   -H "Authorization: Bearer $token" \
+                   -H 'Accept: application/vnd.oci.image.index.v1+json' \
+                   -H 'Accept: application/vnd.oci.image.manifest.v1+json' \
+                   -H 'Accept: application/vnd.docker.distribution.manifest.list.v2+json' \
+                   -H 'Accept: application/vnd.docker.distribution.manifest.v2+json' \
+                   "https://ghcr.io/v2/${OWNER}/${IMAGE}/manifests/latest") \
+            || { echo "::error::the manifest request failed at the network level, which says nothing about visibility."; exit 1; }
+          fi
+          if [ "$code" != "200" ]; then
+            if [ "$code" = "000" ]; then
+              echo "::error::GHCR refused to issue an anonymous pull token, which means the package is PRIVATE."
+            else
+              echo "::error::published, but an anonymous pull answered ${code}."
+            fi
+            echo "::error::Set the package public at https://github.com/orgs/${OWNER}/packages/container/${IMAGE}/settings"
+            exit 1
+          fi
+          echo "anonymous pull: 200"
+
+      - name: the reference a Cluster should pin
+        if: github.event_name != 'pull_request'
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+          OWNER: ${{ github.repository_owner }}
+          TAG: ${{ steps.v.outputs.tag }}
+        run: |
+          {
+            echo "### ${IMAGE} published"
+            echo
+            echo 'Pin this as the CNPG Cluster imageName (tag AND digest; CNPG reads the major from the tag):'
+            echo
+            echo '```yaml'
+            echo "imageName: ghcr.io/${OWNER}/${IMAGE}:${TAG}@${DIGEST}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
