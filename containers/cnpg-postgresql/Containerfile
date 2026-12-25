@@ -1,0 +1,82 @@
+# The PostgreSQL operand image for yadgar's CloudNativePG clusters (memory-db,
+# later wiki-db), the CI `postgres` service and the fleet test database
+# (ADR-1638; yaadgaar #1129, ruled custom in #729).
+#
+# IT IS CNPG'S OWN IMAGE PLUS ONE EXTENSION, and nothing else. pgvector already
+# ships in CNPG's `standard` variant (measured: postgresql-17-pgvector
+# 1.0.0-1.pgdg13+1 in the base below). pg_textsearch, which gives memory and
+# wiki their BM25 arm, is in no CNPG image, so it is compiled here against the
+# base's own headers and copied into an otherwise untouched base.
+#
+# BOTH STAGES USE THE SAME DIGEST, so the extension is compiled against exactly
+# the server it is loaded into. The final stage adds three paths and nothing
+# else: no compiler, no -dev package, no apt lists reach the operand.
+#
+# THE BASE IS `17.12-standard-trixie`, NOT THE BARE `17.11` TAG THE FIRST
+# Cluster ran. A bare `MM.mm` tag is CNPG's deprecated `system` variant on
+# Debian 11 bullseye, and upstream no longer generates it. `standard` is
+# trixie (Debian 13), carries pgvector, pgaudit and failover slots, and has no
+# Barman Cloud binaries: backups go through the Barman Cloud plugin.
+#
+# THE DIGEST IS THE INDEX, NOT THE amd64 CHILD (same rule as estate-runner).
+# Bumping it is a deliberate edit; the weekly rebuild does not move it. A bump
+# that changes the PostgreSQL minor must move PG_DEV_VERSION below with it.
+ARG BASE=ghcr.io/cloudnative-pg/postgresql:17.12-standard-trixie@sha256:dc2d793bc3dcadc6b956ebe666f0f16e56e8112feda6d3940b9f7d6f37cd7e8b
+
+FROM ${BASE} AS build
+
+# pg_textsearch v1.7.0, tag commit 25544c4f1f4d31a742b8fa85bf868470aa822ede,
+# from the release asset (not the /archive/ tarball, whose bytes GitHub does
+# not promise to keep stable). PostgreSQL License.
+ARG PG_TEXTSEARCH_VERSION=1.7.0
+ARG PG_TEXTSEARCH_SHA256=ea7e28e3ce42c78a6b428bb5ba8fff9b4be420fd2d6a7498c2fb28209ea00dd6
+# The server package's exact version in the base, read with `dpkg -l
+# postgresql-17`. PGDG keeps only the newest minor in its main suite, so this
+# pin fails loudly once 17.13 lands, which is the signal to bump the base.
+ARG PG_DEV_VERSION=17.12-1.pgdg13+1
+
+# hadolint DL3002: root is needed for apt in this discarded build stage only;
+# the final stage ends on USER 26.
+# hadolint ignore=DL3002
+USER 0
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
+# hadolint DL3008: the toolchain is a discarded build stage; only the
+# server headers decide what the extension links against, and those are pinned.
+# hadolint ignore=DL3008
+RUN export DEBIAN_FRONTEND=noninteractive \
+    && apt-get update \
+    && apt-get install --no-install-recommends -y \
+        build-essential \
+        ca-certificates \
+        curl \
+        "postgresql-server-dev-17=${PG_DEV_VERSION}" \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src
+# The checksum is verified BEFORE anything is unpacked.
+# `with_llvm=no`: PGDG builds the server with LLVM JIT, so PGXS would otherwise
+# try to emit bitcode with a clang this stage does not have. The bitcode only
+# feeds JIT inlining; the extension itself is unaffected.
+RUN curl -sSfL --retry 3 -o pg_textsearch.tar.gz \
+        "https://github.com/timescale/pg_textsearch/releases/download/v${PG_TEXTSEARCH_VERSION}/pg_textsearch-${PG_TEXTSEARCH_VERSION}.tar.gz" \
+    && echo "${PG_TEXTSEARCH_SHA256}  pg_textsearch.tar.gz" | sha256sum -c - \
+    && tar -xzf pg_textsearch.tar.gz --strip-components=1 \
+    && make -j"$(nproc)" with_llvm=no \
+    && make install with_llvm=no DESTDIR=/out
+
+FROM ${BASE}
+
+LABEL org.opencontainers.image.source="https://github.com/yadgarhq/actions"
+LABEL org.opencontainers.image.description="CloudNativePG PostgreSQL 17 (standard, trixie) plus pg_textsearch; pgvector from the base. Requires shared_preload_libraries=pg_textsearch."
+LABEL org.opencontainers.image.licenses="PostgreSQL"
+
+COPY --from=build /out/usr/lib/postgresql/17/lib/pg_textsearch.so /usr/lib/postgresql/17/lib/
+COPY --from=build /out/usr/share/postgresql/17/extension/ /usr/share/postgresql/17/extension/
+
+# UID 26 is `postgres` in the CNPG base (measured: `id` in the base). CNPG
+# runs its operand as 26; the explicit line is there because a scanner cannot
+# see through a base image (trivy DS-0002) and because inherited security
+# properties are the ones that disappear when somebody changes a base. No
+# ENTRYPOINT or CMD: the operator injects its own instance manager.
+USER 26

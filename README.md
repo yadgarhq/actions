@@ -475,6 +475,25 @@ downstream touches it.
 Rebuilt weekly. An image published once and never rebuilt accumulates every CVE
 fixed since.
 
+## Operand images
+
+Images the estate runs as a third-party server, not as a yadgar service. They
+live in `containers/` beside the base images but are not bases, and each has
+its own workflow and scan policy.
+
+| Image                              | Contains                                                                                  | Used by                                                                                    |
+| ---------------------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `ghcr.io/yadgarhq/cnpg-postgresql` | CloudNativePG `17.x-standard-trixie` (pgvector in the base) plus pg_textsearch (ADR-1638) | memory-db and wiki-db CNPG clusters; later the CI `postgres` service and the fleet test DB |
+
+`cnpg-postgresql` needs `shared_preload_libraries = 'pg_textsearch'`, and both
+extensions need a superuser to create (neither control file says `trusted`).
+`containers/cnpg-postgresql/test.sh <image>` boots it that way and runs one
+BM25 and one vector query. CNPG reads the PostgreSQL major version from the
+image tag, so a Cluster references it as `cnpg-postgresql:<MM.mm>-…@sha256:…`,
+never by digest or `:latest` alone. It has no docker-library entrypoint (no
+`POSTGRES_PASSWORD`, no auto-initdb), so a CI service container needs a start
+shim before it can use it.
+
 ## Shared hooks
 
 `package.json` is not decoration. pre-commit's `node` language asserts a
