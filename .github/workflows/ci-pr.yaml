@@ -1204,31 +1204,8 @@ jobs:
         options: >-
           --health-cmd="healthcheck.sh --connect --innodb_initialized"
           --health-interval=5s --health-timeout=5s --health-retries=12
-      # THE SECOND ENGINE (ADR-1638, memory P11, yaadgaar 1021). memory-db and
-      # wiki-db run on PostgreSQL 17, and `yadgar-store` gains a PostgreSQL path
-      # (memory M16) whose claim-unit contract tests must pass on BOTH engines
-      # in one run. So PostgreSQL gets its own variable, YADGAR_TEST_PG_DSN,
-      # beside YADGAR_TEST_DSN, and not a matrix: a matrix runs each engine in a
-      # separate job, and no single run would then prove both.
-      #
-      # Unconditional, for the reason MariaDB and Valkey are: a repository does
-      # not opt in, so a repository that gains a PostgreSQL test cannot go green
-      # having measured nothing.
-      #
-      # The upstream image, with no pgvector and no pg_textsearch. The stages
-      # this serves first (M16, M2-M4) create neither extension. The image that
-      # carries them is the platform plan's choice (P10); this pin moves to it
-      # before M10 probes for them.
-      postgres:
-        image: postgres@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57 # 17.12
-        env:
-          POSTGRES_PASSWORD: ci
-          POSTGRES_DB: ci
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd="pg_isready -U postgres -d ci"
-          --health-interval=5s --health-timeout=5s --health-retries=12
+      # THE SECOND ENGINE, PostgreSQL 17, is NOT a service here: it is the
+      # first step below. Its image has no entrypoint a service could use.
       # THE SHARED CACHE (D21), for the same reason MariaDB is here: a test that
       # can only run against a real server is a test that does not run.
       #
@@ -1256,6 +1233,121 @@ jobs:
       YADGAR_TEST_PG_DSN: postgres://postgres:ci@127.0.0.1:5432/ci
       YADGAR_TEST_VALKEY: 127.0.0.1:6379
     steps:
+      # THE SECOND ENGINE (ADR-1638, memory P11, yaadgaar 1021). memory-db and
+      # wiki-db run on PostgreSQL 17, and `yadgar-store` gains a PostgreSQL path
+      # (memory M16) whose claim-unit contract tests must pass on BOTH engines
+      # in one run. So PostgreSQL gets its own variable, YADGAR_TEST_PG_DSN,
+      # beside YADGAR_TEST_DSN, and not a matrix: a matrix runs each engine in a
+      # separate job, and no single run would then prove both.
+      #
+      # Unconditional, for the reason MariaDB and Valkey are: a repository does
+      # not opt in, so a repository that gains a PostgreSQL test cannot go green
+      # having measured nothing.
+      #
+      # THE EXTENSION IMAGE (yaadgaar 1021 item a, 1129): the cnpg-postgresql
+      # image memory-db's Cluster runs, so a test here creates `vector` and
+      # `pg_textsearch` exactly as production does. It is a CloudNativePG
+      # operand image: no docker-library entrypoint, no POSTGRES_PASSWORD, no
+      # auto-initdb, no CMD. A `services:` entry takes no command, so it cannot
+      # start this image. A STEP starts it, with the boot that
+      # containers/cnpg-postgresql/test.sh proves (initdb, then postgres with
+      # pg_textsearch preloaded), as the image's own uid 26.
+      #
+      # The DSN is unchanged (postgres:ci@127.0.0.1:5432/ci), so no consumer
+      # changes. scram-sha-256 on TCP, because the DSN carries a password and
+      # a server that ignored it would hide a test that sends the wrong one.
+      #
+      # FAILS CLOSED. The job fails unless, within 60 s, the server answers
+      # and the job's own DSN connects over the host's loopback, with
+      # pg_textsearch preloaded, and both extensions create in a throwaway
+      # database. A server that came up without them would otherwise pass
+      # every test that does not reach for them, and fail M10 far from here.
+      - name: start PostgreSQL 17 with pgvector and pg_textsearch (yaadgaar 1021)
+        timeout-minutes: 5
+        env:
+          PG_IMAGE: ghcr.io/yadgarhq/cnpg-postgresql:17.12-202612251511@sha256:4d4962a4017d73da265455ef63442c77d6125aaa2a854f21cb0705e30440d2de # 17.12 with pg_textsearch 1.6.1 and pgvector 1.0.0
+        run: |
+          set -euo pipefail
+          # Runs INSIDE the container. The database `ci` is created on the
+          # socket before postgres listens on TCP, so the first TCP answer
+          # means `ci` exists.
+          inner=$(cat <<'INNER'
+          set -euo pipefail
+          export PGDATA=/tmp/pgdata
+          # UTF8 with the C locale, as CNPG's own bootstrap does. The image sets
+          # no LANG, so a bare initdb picks SQL_ASCII, where VARCHAR(n) counts
+          # bytes (measured: memory-db's 255 two-byte characters failed).
+          initdb --username=postgres --pwfile=<(printf ci) \
+            --encoding=UTF8 --locale=C \
+            --auth-local=trust --auth-host=scram-sha-256 >/dev/null
+          # Port publishing arrives from the bridge gateway, not 127.0.0.1.
+          echo "host all all all scram-sha-256" >> "$PGDATA/pg_hba.conf"
+          pg_ctl -w -l /tmp/init.log \
+            -o "-c listen_addresses='' -c unix_socket_directories=/tmp" start >/dev/null \
+            || { cat /tmp/init.log; exit 1; }
+          createdb -h /tmp -U postgres ci
+          pg_ctl -w stop -m fast >/dev/null
+          exec postgres -c listen_addresses='*' -c unix_socket_directories=/tmp \
+            -c shared_preload_libraries=pg_textsearch
+          INNER
+          )
+          # Bounded (yaadgaar 320): a stalled registry fails the step, not the
+          # 45-minute job.
+          for i in 1 2 3; do
+            timeout 120 docker pull -q "$PG_IMAGE" >/dev/null && break
+            [ "$i" = 3 ] && exit 1
+            sleep 10
+          done
+          docker rm -f yadgar-ci-postgres >/dev/null 2>&1 || true
+          docker run -d --name yadgar-ci-postgres -p 127.0.0.1:5432:5432 \
+            --entrypoint /bin/bash "$PG_IMAGE" -c "$inner" >/dev/null
+
+          waited=0
+          until docker exec yadgar-ci-postgres \
+                pg_isready -q -h 127.0.0.1 -p 5432 -U postgres -d ci; do
+            waited=$((waited + 1))
+            running=$(docker inspect -f '{{.State.Running}}' yadgar-ci-postgres || echo false)
+            if [ "$running" != true ] || [ "$waited" -ge 60 ]; then
+              echo "::error::PostgreSQL did not become ready (running=$running, ${waited}s)"
+              docker logs yadgar-ci-postgres || true
+              exit 1
+            fi
+            sleep 1
+          done
+          echo "PostgreSQL answered after ${waited}s"
+
+          # The probe is a client in the same image on the HOST network, so it
+          # dials exactly what the test suite dials: the job's DSN, through the
+          # published port, with the password. No psql on the runner needed.
+          probe_dsn="${YADGAR_TEST_PG_DSN%/*}/ci_probe"
+          psql_host() {
+            docker run --rm --network host --entrypoint psql "$PG_IMAGE" \
+              -v ON_ERROR_STOP=1 -XAtq "$@"
+          }
+          preload=$(psql_host "$YADGAR_TEST_PG_DSN" -c "SHOW shared_preload_libraries")
+          if [ "$preload" != pg_textsearch ]; then
+            echo "::error::shared_preload_libraries is '$preload', want pg_textsearch"
+            exit 1
+          fi
+          # The password is checked: the same DSN with a wrong one must fail.
+          wrong_dsn="${YADGAR_TEST_PG_DSN/postgres:ci@/postgres:wrong@}"
+          if psql_host "$wrong_dsn" -c "SELECT 1" >/dev/null 2>&1; then
+            echo "::error::PostgreSQL accepted a wrong password over TCP"
+            exit 1
+          fi
+          echo "negative probe: a wrong password is refused"
+          encoding=$(psql_host "$YADGAR_TEST_PG_DSN" -c "SHOW server_encoding")
+          if [ "$encoding" != UTF8 ]; then
+            echo "::error::server_encoding is '$encoding', want UTF8"
+            exit 1
+          fi
+          psql_host "$YADGAR_TEST_PG_DSN" -c "CREATE DATABASE ci_probe"
+          psql_host "$probe_dsn" -c "CREATE EXTENSION vector" -c "CREATE EXTENSION pg_textsearch"
+          exts=$(psql_host "$probe_dsn" -c "SELECT string_agg(extname || ' ' || extversion, ', ' ORDER BY extname) FROM pg_extension WHERE extname IN ('vector','pg_textsearch')")
+          psql_host "$YADGAR_TEST_PG_DSN" -c "DROP DATABASE ci_probe"
+          echo "PostgreSQL ready at YADGAR_TEST_PG_DSN; encoding: $encoding; extensions: $exts"
+          echo "- PostgreSQL ready after ${waited}s; extensions: $exts" >> "$GITHUB_STEP_SUMMARY"
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

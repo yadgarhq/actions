@@ -481,9 +481,9 @@ Images the estate runs as a third-party server, not as a yadgar service. They
 live in `containers/` beside the base images but are not bases, and each has
 its own workflow and scan policy.
 
-| Image                              | Contains                                                                                  | Used by                                                                                    |
-| ---------------------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| `ghcr.io/yadgarhq/cnpg-postgresql` | CloudNativePG `17.x-standard-trixie` (pgvector in the base) plus pg_textsearch (ADR-1638) | memory-db and wiki-db CNPG clusters; later the CI `postgres` service and the fleet test DB |
+| Image                              | Contains                                                                                  | Used by                                                                                                                |
+| ---------------------------------- | ----------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `ghcr.io/yadgarhq/cnpg-postgresql` | CloudNativePG `17.x-standard-trixie` (pgvector in the base) plus pg_textsearch (ADR-1638) | memory-db and wiki-db CNPG clusters; the ci-pr `test` job's PostgreSQL (`YADGAR_TEST_PG_DSN`); later the fleet test DB |
 
 `cnpg-postgresql` needs `shared_preload_libraries = 'pg_textsearch'`, and both
 extensions need a superuser to create (neither control file says `trusted`).
