@@ -67,6 +67,13 @@ jobs:
       helm: ${{ steps.versions.outputs.helm }}
       trivy: ${{ steps.versions.outputs.trivy }}
       trivy_sha256: ${{ steps.versions.outputs.trivy_sha256 }}
+      # Yaadgaar #1195: the tools the `parent` job installs to run
+      # yadgarhq/chart's own `scripts/tests` before it writes a pin -- the
+      # same four `ci-pr.yaml`'s `pre_pin_parent` job reads.
+      python: ${{ steps.versions.outputs.python }}
+      pyyaml: ${{ steps.versions.outputs.pyyaml }}
+      pytest: ${{ steps.versions.outputs.pytest }}
+      shellcheck_py: ${{ steps.versions.outputs.shellcheck_py }}
     steps:
       # ADR-0981 / ADR-0984: `detect` reads and checks the commit THIS workflow
       # file runs at, records it once per run, fails the whole release closed if
@@ -846,10 +853,16 @@ jobs:
   # `!= 'success'` here, so `always()` widens WHEN this job runs without
   # widening WHAT it accepts: a published chart the parent will never pin
   # still refuses the bump rather than admitting it.
+  #
+  # `needs.detect.result == 'success'` SINCE YAADGAAR #1195, because this job
+  # now reads tool versions from `detect` under `always()`
+  # (`test_versions_read_order.py`). A no-op in practice: `chart` already
+  # requires it, and this job requires `chart`.
   parent:
     needs: [detect, chart]
     if: >-
-      always() && needs.chart.result == 'success'
+      always() && needs.detect.result == 'success'
+      && needs.chart.result == 'success'
       && github.repository != 'yadgarhq/chart'
     runs-on: ubuntu-latest
     # A BOUND, BECAUSE THIS JOB RUNS PAST THE POINT OF NO RETURN: the tag is cut
@@ -861,7 +874,13 @@ jobs:
     # (`chart_publicly_pullable.with_retries`: up to five tries, each bounded by
     # a 30 s timeout, so about 2.5 minutes worst case). Nothing polls beyond
     # that. Ten still leaves headroom while cutting a wedged read short.
-    timeout-minutes: 10
+    #
+    # THIRTY SINCE YAADGAAR #1195: before the write, the job now runs
+    # yadgarhq/chart's whole `scripts/tests` suite on the pinned parent, bounded
+    # by `pre_pin_parent.PARENT_TESTS_TIMEOUT_SECONDS` (20 minutes; measured
+    # 4m48s for 680 tests on a laptop), plus nine OCI pulls and the renders.
+    # The same ceiling `ci-pr.yaml`'s `pre_pin_parent` job carries.
+    timeout-minutes: 30
     steps:
       # THE OFF SWITCH, AND HERE IT IS RED RATHER THAN QUIET. It has to be a step
       # output rather than a condition on the secret, because the `secrets` context
@@ -960,6 +979,82 @@ jobs:
           persist-credentials: false
           repository: yadgarhq/actions
           ref: ${{ steps.own_sha.outputs.sha }}
+
+      # YAADGAAR #1195, DECISION 26b (Max, 2026-12-26): THE PARENT'S OWN TESTS
+      # RUN ON THE PIN BEFORE IT IS WRITTEN. The write below is a Contents-API
+      # commit to chart main with no pull request, and chart's `precommit` job
+      # is skipped on push, so before this a pin that moved the parent's
+      # object count left chart's count literals stale with main green
+      # (memory 0.1.6, memory-db 0.4.5: 118 to 120 objects; chart#141).
+      # `scripts/pin_parent_tests.py` holds the reasoning. Chart main, checked
+      # out with no credential: these steps never see the write token.
+      - if: steps.cred.outputs.configured == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          repository: yadgarhq/chart
+          ref: main
+          path: .pre-pin-parent
+      - if: steps.cred.outputs.configured == 'true'
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v${{ needs.detect.outputs.helm }}
+      - if: steps.cred.outputs.configured == 'true'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ needs.detect.outputs.python }}
+      # The tools yadgarhq/chart's own suite needs, the same three
+      # `ci-pr.yaml`'s `pre_pin_parent` job installs, pinned from `versions.yaml`.
+      - name: install the parent chart's test tools
+        if: steps.cred.outputs.configured == 'true'
+        env:
+          PYYAML_VERSION: ${{ needs.detect.outputs.pyyaml }}
+          PYTEST_VERSION: ${{ needs.detect.outputs.pytest }}
+          SHELLCHECK_PY_VERSION: ${{ needs.detect.outputs.shellcheck_py }}
+        run: pip install --disable-pip-version-check "pyyaml==${PYYAML_VERSION}" "pytest==${PYTEST_VERSION}" "shellcheck-py==${SHELLCHECK_PY_VERSION}"
+      # `parent_pin.pin`, the function `parent_bump.py` writes with, so the
+      # tested Chart.yaml is the written one. Steps aside (`rewritten=false`)
+      # when main already pins this version -- the re-run after a chart pull
+      # request moved the pin and the literals together -- or when
+      # `parent_bump.py` refuses the pin itself.
+      - name: pin this release in a local copy of the parent chart
+        id: pin_local
+        if: steps.cred.outputs.configured == 'true'
+        env:
+          MODULE: ${{ needs.detect.outputs.chartname }}
+          VERSION: ${{ needs.detect.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 -E -s scripts/pin_parent_tests.py rewrite
+      # ADR-0725: a literal step, for `chart_dependencies_resolved.py`'s
+      # static gate. `update`, never `build`: `build` fails on a lock that no
+      # longer matches the rewritten pin.
+      - name: resolve the pinned parent chart's dependencies
+        if: steps.pin_local.outputs.rewritten == 'true'
+        working-directory: .pre-pin-parent
+        # Three attempts: GHCR OCI pulls flake (yaadgaar 345).
+        run: for i in 1 2 3; do helm dependency update chart && break; [ "$i" = 3 ] && exit 1; sleep $((i * 10)); done
+      # A failure here stops the job, so the `bump` step below never writes.
+      - name: the pinned parent chart renders and passes its own tests
+        if: steps.pin_local.outputs.rewritten == 'true'
+        env:
+          MODULE: ${{ needs.detect.outputs.chartname }}
+          VERSION: ${{ needs.detect.outputs.version }}
+        run: |
+          set -euo pipefail
+          PARENT_SHA="$(git -C .pre-pin-parent rev-parse HEAD)"
+          export PARENT_SHA
+          rc=0
+          python3 -E -s scripts/pin_parent_tests.py test >"$RUNNER_TEMP/pin_parent_tests.txt" 2>&1 || rc=$?
+          cat "$RUNNER_TEMP/pin_parent_tests.txt"
+          {
+            echo "## The parent chart's own tests, on this pin (yaadgaar #1195)"
+            echo ""
+            echo '```'
+            cat "$RUNNER_TEMP/pin_parent_tests.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
 
       # A SCRIPT RATHER THAN SHELL, which is this file's own instinct: the chart
       # visibility gate above gives the argument at length, and it is sharper
