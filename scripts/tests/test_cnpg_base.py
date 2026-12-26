@@ -423,10 +423,10 @@ def test_armed_reads_a_json_boolean_only():
             cb.armed(bad)
 
 
-def test_classes_json_ships_the_refresh_dry():
-    """First-run safety: armed in a reviewed pull request after a dry dispatch."""
+def test_classes_json_ships_the_refresh_live():
+    """Armed in a reviewed pull request after a dry dispatch from main."""
     data = json.loads((REPO / "classes.json").read_text())
-    assert cb.armed(data) is False
+    assert cb.armed(data) is True
     assert any("cnpg_base" in line for line in data["about"])
 
 
