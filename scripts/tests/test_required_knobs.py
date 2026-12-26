@@ -58,22 +58,23 @@ def test_the_shipped_list_is_generated_from_the_vendored_plan_rows():
 
 
 def test_every_plan_row_is_accounted_for():
-    # 847 rows in thirteen per-chart tables at docs 2889a80 (tag P7 added `tag`, `tag-db`
+    # 857 rows in fourteen per-chart tables at docs 3b3183b (tag P7 added `tag`, `tag-db`
     # and the gateway `tag.*` rows, then the 13 cache and Valkey rows of `tag`; memory P7 added the 62 rows
-    # of `memory-db`, and memory M24 two more). A row the parser cannot read
+    # of `memory-db`, and memory M24 two more; background P3 and P12 added three `retention.*`
+    # rows and the seven-row `heat` table). A row the parser cannot read
     # is an error, never a dropped row.
     rows = required_knobs.rows(FIXTURE.read_text(encoding="utf-8"))
-    assert len(rows) == 847
+    assert len(rows) == 857
     by_section = {}
     for section, _, _ in rows:
         by_section[section] = by_section.get(section, 0) + 1
     assert by_section == {
-        "gateway": 93, "iam": 67, "iam-db": 63, "task": 46, "task-db": 63,
-        "project": 46, "project-db": 63, "tag": 60, "tag-db": 64, "memory-db": 64,
-        "platform": 163, "chart": 30, "seeder": 25,
+        "gateway": 93, "iam": 67, "iam-db": 63, "task": 46, "task-db": 65,
+        "project": 46, "project-db": 64, "tag": 60, "tag-db": 64, "memory-db": 64,
+        "heat": 7, "platform": 163, "chart": 30, "seeder": 25,
     }
     required = sum(1 for _, _, klass in rows if klass.startswith("R-"))
-    assert required == 207
+    assert required == 212
 
 
 def test_the_parent_section_is_keyed_by_its_chart_name():
@@ -81,7 +82,7 @@ def test_the_parent_section_is_keyed_by_its_chart_name():
     charts = required_knobs.knobs(FIXTURE.read_text(encoding="utf-8"))
     assert set(charts) == {
         "gateway", "iam", "iam-db", "task", "task-db", "project", "project-db", "tag", "tag-db", "memory-db",
-        "platform", "yadgar", "seeder",
+        "heat", "platform", "yadgar", "seeder",
     }
     assert "global.hostname" in charts["yadgar"]["required"]
 
@@ -145,6 +146,19 @@ def test_the_memory_db_knobs_follow_the_tag_db_knobs():
     shared = set(tag_db["required"]) & set(memory_db["required"])
     assert shared >= {"database.host", "database.sslMode", "networkPolicy.clients"}
 
+
+def test_the_background_retention_and_heat_knobs_are_classified():
+    # background P3 and P12 (ADR-1841, ADR-1721, ADR-1842): the retention windows and heat's
+    # decay factor are one REQUIRED class with no default; memory.host is R-c as every dialled host.
+    charts = required_knobs.knobs(FIXTURE.read_text(encoding="utf-8"))
+    assert "retention.claimDays" in charts["task-db"]["required"]
+    assert "retention.tombstoneDays" in charts["task-db"]["required"]
+    assert "retention.claimDays" in charts["project-db"]["required"]
+    assert "retention.tombstoneDays" not in charts["project-db"]["required"] + charts["project-db"]["default_ok"]
+    heat = charts["heat"]
+    assert heat["required"] == ["decay.factor", "memory.host"]
+    assert heat["default_ok"] == ["batch.size", "lease.ttlSeconds", "memory.port", "memory.requestTimeoutSeconds",
+                                  "schedule.hourUtc"]
 
 def test_a_grouped_row_expands_to_each_key():
     charts = required_knobs.knobs(FIXTURE.read_text(encoding="utf-8"))

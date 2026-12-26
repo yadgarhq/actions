@@ -2,8 +2,8 @@
   "source": {
     "repository": "yadgarhq/docs",
     "path": "plans/adr-0705-knob-classification.md",
-    "commit": "2889a80024b0d910ea329293144eb79005ccce30",
-    "sha256": "3a18ee4ad38231a0776400c754e0b3ab4f7dfcc61fb35f3380a9b51ecc002705"
+    "commit": "3b3183be59bb2640481f4106474925a50d382aa7",
+    "sha256": "08aa02e5b43095cc46c4198a6e692c6aa19c22946c81f55493dac489c5d12963"
   },
   "charts": {
     "gateway": {
@@ -103,6 +103,16 @@
         "topologySpread.whenUnsatisfiable",
         "trustUnauthenticatedHeaders",
         "valkey.tls.caSecretKey"
+      ]
+    },
+    "heat": {
+      "required": ["decay.factor", "memory.host"],
+      "default_ok": [
+        "batch.size",
+        "lease.ttlSeconds",
+        "memory.port",
+        "memory.requestTimeoutSeconds",
+        "schedule.hourUtc"
       ]
     },
     "iam": {
@@ -554,6 +564,7 @@
         "networkPolicy.enabled",
         "networkPolicy.scrapeFrom",
         "networkPolicy.scrapeFrom.namespace",
+        "retention.claimDays",
         "tls.clientAuth",
         "tls.clientCaSecret",
         "tls.clientCaSecretKey",
@@ -846,6 +857,8 @@
         "networkPolicy.enabled",
         "networkPolicy.scrapeFrom",
         "networkPolicy.scrapeFrom.namespace",
+        "retention.claimDays",
+        "retention.tombstoneDays",
         "tls.clientAuth",
         "tls.clientCaSecret",
         "tls.clientCaSecretKey",
