@@ -762,8 +762,9 @@ def test_a_repository_that_did_not_opt_in_is_unchanged():
     assert "no baseline" in "\n".join(v.lines).lower()
 
 
-def test_only_the_service_class_topic_opts_in():
+def test_only_the_service_and_rust_lib_class_topics_opt_in():
     assert next_version.opted_in(["yadgar-deployable", "yadgar-class-service"])
+    assert next_version.opted_in(["yadgar-class-rust-lib"])
     assert not next_version.opted_in(["yadgar-class-base", "estate-class-infra"])
     assert not next_version.opted_in([])
     assert not next_version.opted_in(None)
@@ -791,6 +792,37 @@ def test_a_real_opted_in_repository_tags_v0_1_0_end_to_end(tmp_path, monkeypatch
     assert "first release" in written
     assert "since ." not in written
     assert "feat: the first thing" in written
+
+
+def test_an_untagged_rust_lib_repository_tags_v0_1_0_end_to_end(tmp_path, monkeypatch):
+    build(tmp_path, [(message("- feat: the first thing"), HUMAN, "src/lib.rs")])
+    topics(monkeypatch, ["yadgar-class-rust-lib"])
+    rc, out = run_in_process(tmp_path, monkeypatch)
+    assert rc == 0
+    assert "next=0.1.0" in out
+    written = (tmp_path / "tag_message.txt").read_text(encoding="utf-8")
+    assert written.startswith("v0.1.0\n")
+
+
+def test_an_untagged_repository_with_neither_topic_gets_no_tag(tmp_path, monkeypatch):
+    build(tmp_path, [(message("- feat: the first thing"), HUMAN, "src/lib.rs")])
+    topics(monkeypatch, ["yadgar-deployable", "yadgar-class-base"])
+    rc, out = run_in_process(tmp_path, monkeypatch)
+    assert rc == 0
+    assert "next=0" not in out
+    assert not (tmp_path / "tag_message.txt").exists()
+
+
+def test_a_tagged_rust_lib_repository_is_unaffected(tmp_path, monkeypatch):
+    build(tmp_path, [(message(), HUMAN, "src/lib.rs")], tag="v0.2.17")
+
+    def boom(repo, token):
+        raise AssertionError("a tagged repository asked for its topics")
+
+    monkeypatch.setattr(next_version, "fetch_topics", boom)
+    rc, out = run_in_process(tmp_path, monkeypatch)
+    assert rc == 0
+    assert "next=0.2.18" in out
 
 
 def test_a_real_repository_whose_topics_cannot_be_read_stays_untagged(tmp_path, monkeypatch, capsys):
