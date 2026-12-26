@@ -282,6 +282,33 @@ MINIMUM_DOCUMENTS = 1
 # rather than a special case.
 ALWAYS = ("clusterIP", "clusterIPs")
 
+# YAADGAAR 1216: THE MODULE TEMPLATE'S PLACEHOLDER SERVICE IS NOT A DEPLOYED ONE.
+# `gh repo create --template yadgarhq/module-template` (or `module-template-db`)
+# gives `main` an Initial commit that IS the template. Its Service renders
+# `{{ .Chart.Name }}`, and the template's `Chart.yaml` names the chart `skeleton`
+# (`skeleton-db` for the database template). The rename pull request is the only
+# way to land the rename under the `main` ruleset, and it removes that Service.
+# Before this, the missing-Service arm refused every such pull request.
+#
+# D83 GATES A SERVICE THAT HAS A DEPLOYED COUNTERPART. A Service that a branch
+# ADDS is already skipped below for exactly that reason: the apiserver creates
+# it. A placeholder is the same case seen from the other end. No module is
+# deployed under the template's token, so no live Service carries either name,
+# and Argo has nothing to prune.
+#
+# SO THE MISSING-SERVICE REFUSAL IS WAIVED ONLY WHEN EVERY SERVICE THE BASE
+# RENDERED HAS ONE OF THESE NAMES. A base with even one other Service is a
+# deployed chart, and every deletion in it is refused as before. The match is
+# exact. The `clusterIP`/`clusterIPs` comparison still runs for any Service
+# present in both renders, so a pull request to the template itself is still
+# compared. The document floor above still applies too.
+#
+# THIS NAMES A TEMPLATE TOKEN, NOT A REPOSITORY, which is why it is not the
+# allowlist D54 refuses. It exempts no repository by name; it exempts a Service
+# name that a deployed module cannot carry. A module that someday deploys a
+# Service named `skeleton` would defeat it, and nothing does today.
+PLACEHOLDER_SERVICES = frozenset({"skeleton", "skeleton-db"})
+
 
 def one_line(text: object) -> str:
     """`::error::` annotates the FIRST line of its payload and drops the rest."""
@@ -580,8 +607,8 @@ def procedure(
         f"deliberately rather than discovering it. Per-Service "
         f"`argocd.argoproj.io/sync-options: Force=true,Replace=true` automates "
         f"the same delete-and-recreate; it is not enabled estate-wide because it "
-        f"would make every Service change a silent brief outage. If this diff is "
-        f"NOT meant to reach a live Service, say so in the pull request body."
+        f"would make every Service change a silent brief outage. Nothing in the "
+        f"pull request exempts this diff: the gate reads only the two charts."
     )
 
 
@@ -794,7 +821,9 @@ def main() -> int:
     # the state in which the comparison below has nothing to compare, and Argo
     # prunes what a chart stops rendering -- so this is a deletion, not a silence.
     missing = sorted(set(base) - set(head))
-    if missing:
+    # YAADGAAR 1216. See `PLACEHOLDER_SERVICES` for the whole argument.
+    placeholder_base = bool(base) and set(base) <= PLACEHOLDER_SERVICES
+    if missing and not placeholder_base:
         print(
             f"::error::this chart rendered {len(base)} Service(s) at `{revision}` "
             f"and {len(head)} here; "
@@ -802,10 +831,14 @@ def main() -> int:
             + " is gone. Argo CD prunes what a chart stops rendering, so this "
             "DELETES the live Service and everything dialling it stops. If a "
             "template was renamed or a condition flipped, that is the defect. If "
-            "the deletion is intended, say so in the pull request body -- this "
-            "gate refuses rather than guessing, because a Service that vanishes "
-            "from the render is also how it would report agreement having "
-            "compared nothing."
+            "the deletion is intended, it needs an owner's ruling: nothing in "
+            "the pull request exempts it, because the gate reads only the two "
+            "charts. It refuses rather "
+            "than guessing, because a Service that vanishes from the render is "
+            "also how it would report agreement having compared nothing. Only a "
+            "base whose every Service is the module template's placeholder ("
+            + ", ".join(f"`{n}`" for n in sorted(PLACEHOLDER_SERVICES))
+            + ") is waived, because no live Service carries those names."
         )
         return 1
 
@@ -845,6 +878,18 @@ def main() -> int:
         f"`helm template` produced {rendered} document(s) here against a floor of "
         f"{floor} derived from the {base_rendered} it produced at `{revision}`."
     )
+
+    if missing:
+        # Reached only with `placeholder_base`; the refusal above returned
+        # otherwise. The waiver is NAMED ON THE PASS, so a reader of the log
+        # can see what was not refused and why.
+        summary += (
+            " "
+            + ", ".join(f"`{name}`" for name in missing)
+            + " is gone, and every Service at the base was the module "
+            "template's placeholder, which no live Service carries -- so "
+            "nothing is pruned (yaadgaar 1216)."
+        )
 
     if not problems:
         print(f"{summary} No immutable field changes.")

@@ -1160,3 +1160,127 @@ def test_both_the_declaration_and_the_values_override_reach_the_render(tmp_path)
         "-f",
         str(chart / "ci" / "values.yaml"),
     ]
+
+
+# ---------------------------------------------------------------------------
+# yaadgaar 1216: the module template's placeholder Service
+# ---------------------------------------------------------------------------
+#
+# `gh repo create --template yadgarhq/module-template[-db]` gives `main` an
+# Initial commit that IS the template, so its chart renders the Service
+# `{{ .Chart.Name }}` with `Chart.yaml` `name: skeleton` (or `skeleton-db`). The
+# rename pull request removes that Service. No live Service carries either name,
+# so there is nothing to prune. The names are pinned here BY LITERAL, never
+# through the gate's own constant (ADR-0599): renaming the constant must turn
+# these red.
+
+
+def _repo_named(tmp_path, chart_name: str, extra: dict[str, str] | None = None):
+    """A repository whose base chart is named `chart_name`. Returns `(root, base)`."""
+    root = tmp_path / "repo"
+    root.mkdir()
+    git(root, "init", "-q", "-b", "main")
+    git(root, "config", "user.email", "suite@example.invalid")
+    git(root, "config", "user.name", "suite")
+    files = {
+        "chart/Chart.yaml": CHART_YAML.replace("name: demo", f"name: {chart_name}"),
+        "chart/templates/service.yaml": service(headless=True),
+        "chart/templates/serviceaccount.yaml": ACCOUNT,
+    }
+    files.update(extra or {})
+    write(root, files)
+    return root, commit(root, "Initial commit")
+
+
+def _rename(root: Path, chart_name: str):
+    write(
+        root,
+        {"chart/Chart.yaml": CHART_YAML.replace("name: demo", f"name: {chart_name}")},
+    )
+    commit(root, f"chore: rename the skeleton token to {chart_name}")
+
+
+SECOND = (
+    "apiVersion: v1\nkind: Service\nmetadata:\n  name: real\n"
+    "spec:\n  clusterIP: None\n  ports:\n    - port: 1\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("placeholder", "module"),
+    [("skeleton", "block"), ("skeleton-db", "block-db")],
+)
+def test_renaming_the_template_placeholder_service_is_accepted(
+    tmp_path, placeholder, module
+):
+    """The six rename pull requests (agent-prompt#1 .. wiki-db#2), reduced."""
+    root, base = _repo_named(tmp_path, placeholder)
+    _rename(root, module)
+
+    result = run(root, base)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"`{placeholder}`" in result.stdout
+    assert "placeholder" in result.stdout
+
+
+def test_a_real_service_deleted_beside_the_placeholder_is_refused(tmp_path):
+    """Only a base whose EVERY Service is a placeholder is exempt."""
+    root, base = _repo_named(
+        tmp_path, "skeleton", {"chart/templates/second.yaml": SECOND}
+    )
+    write(root, {"chart/templates/second.yaml": None})
+    commit(root, "delete the real Service")
+
+    result = run(root, base)
+    assert result.returncode == 1, result.stdout
+    assert "`real` is gone" in result.stdout
+
+
+def test_the_placeholder_deleted_beside_a_real_service_is_refused(tmp_path):
+    """A base with one real Service is a deployed chart, placeholder or not."""
+    root, base = _repo_named(
+        tmp_path, "skeleton", {"chart/templates/second.yaml": SECOND}
+    )
+    _rename(root, "block")
+
+    result = run(root, base)
+    assert result.returncode == 1, result.stdout
+    assert "`skeleton` is gone" in result.stdout
+
+
+def test_a_near_miss_of_the_placeholder_name_is_refused(tmp_path):
+    """The match is exact: `skeletons` is a real name, not the template token."""
+    root, base = _repo_named(tmp_path, "skeletons")
+    _rename(root, "block")
+
+    result = run(root, base)
+    assert result.returncode == 1, result.stdout
+    assert "`skeletons` is gone" in result.stdout
+
+
+def test_a_placeholder_present_in_both_renders_is_still_compared(tmp_path):
+    """A pull request to the template itself keeps its clusterIP comparison."""
+    root, base = _repo_named(tmp_path, "skeleton")
+    write(root, {"chart/templates/service.yaml": service(headless=False)})
+    commit(root, "drop the headless marker on the template")
+
+    result = run(root, base)
+    assert result.returncode == 1, result.stdout
+    assert "clusterIP" in result.stdout
+
+
+def test_no_refusal_promises_a_pull_request_body_acknowledgement(repo):
+    """Nothing reads the body, so no refusal may tell the author to write there."""
+    root, base = repo
+    write(root, {"chart/templates/service.yaml": service(headless=False)})
+    deleted_from = commit(root, "drop the headless marker")
+    changed = run(root, base)
+    assert changed.returncode == 1, changed.stdout
+    assert "pull request body" not in changed.stdout
+
+    write(root, {"chart/templates/service.yaml": None})
+    commit(root, "delete the Service template")
+    gone = run(root, deleted_from)
+    assert gone.returncode == 1, gone.stdout
+    assert "is gone" in gone.stdout
+    assert "pull request body" not in gone.stdout
