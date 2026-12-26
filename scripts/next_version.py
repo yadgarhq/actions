@@ -35,7 +35,7 @@ release model like any other tagged repository.)
 WHAT STAYS GREEN, and neither is an oversight:
 
   NO BASELINE. Nothing to count from. A repository that did not opt in stays
-  quiet. One that did — it carries the `yadgar-class-service` topic — gets
+  quiet. One that did — it carries a `yadgar-class-service` or `yadgar-class-rust-lib` topic — gets
   `v0.1.0` from the release App on the first push to `main` after ANY commit in
   its history carries a Changelog bullet this can read (yaadgaar 1105). The
   range is the whole history, so that push may itself be a bot merge or a
@@ -132,13 +132,19 @@ SYNTHETIC = (
 # release App create `refs/tags/v*`, so "the first tag is cut by hand" became
 # "the first tag is refused": a person's push of `v0.1.0` fails GH013. A
 # repository with NO `v*` tag at all gets `FIRST` from the App instead — but
-# only when it carries `OPT_IN`. The topic, not a file, decides: a topic is set
+# only when it carries a topic in `OPT_IN`. The topic, not a file, decides: a topic is set
 # by an administrator of the repository, while a file would be written by the
 # very pull request under review. Measured 2026-12-23 across the organisation:
 # of the repositories with no `v*` tag (`argocd`, `argocd-verify`, `docs`,
 # `estate`, `.github`, `tag`, `tag-db`, the empty `backup-tools`), only `tag`
-# and `tag-db` carry it, so nothing else starts releasing.
-OPT_IN = "yadgar-class-service"
+# and `tag-db` carry it, so nothing else starts releasing. The rust-lib class
+# joined on 2026-12-26 (yaadgaar 1185): `store` and `telemetry` got their first
+# tags by hand before the ruleset closed that path, and a new rust-lib crate
+# (`sweep`) has no other way to a first tag. Checked then: `sweep` was the only
+# untagged repository carrying `yadgar-class-rust-lib`.
+OPT_IN = ("yadgar-class-service", "yadgar-class-rust-lib")
+# The topics as a reader sees them in a notice.
+OPT_IN_TEXT = " or ".join(f"`{t}`" for t in OPT_IN)
 FIRST = "0.1.0"
 
 Verdict = namedtuple("Verdict", "rc nxt note entries lines")
@@ -150,7 +156,7 @@ class TagsUnreadable(Exception):
 
 def opted_in(topics):
     """Whether a repository's topics opt it into a first release."""
-    return isinstance(topics, list) and OPT_IN in topics
+    return isinstance(topics, list) and any(t in topics for t in OPT_IN)
 
 
 def fetch_topics(repo, token):
@@ -340,7 +346,7 @@ def compute(last, base, entries, matches):
 def derive(last, tags, messages, bots, files, first_release=False):
     """The whole branch table, as a verdict a test can read.
 
-    `first_release` is whether the repository carries `OPT_IN`. It matters only
+    `first_release` is whether the repository carries a topic in `OPT_IN`. It matters only
     where there is no `v*` tag at all, and `main` asks for it only then.
 
     `bots` is one boolean per message: whether `pr_body.is_bot` confirmed that
@@ -373,12 +379,12 @@ def derive(last, tags, messages, bots, files, first_release=False):
         # which is exactly what the first release contains.
         if not entries:
             return Verdict(0, "", "", entries, out + [
-                "No `v*` tag yet, and this repository carries the",
-                f"`{OPT_IN}` topic, so its **first release** is `v{FIRST}`.",
+                "No `v*` tag yet, and this repository carries a",
+                f"{OPT_IN_TEXT} topic, so its **first release** is `v{FIRST}`.",
                 "No Changelog entry this can read has landed yet, so nothing",
                 "was tagged; the first push after one lands cuts it."])
         note = "first release"
-        lines = [f"No `v*` tag yet, and this repository carries the `{OPT_IN}`",
+        lines = [f"No `v*` tag yet, and this repository carries a {OPT_IN_TEXT}",
                  f"topic: **`v{FIRST}`**  (first release)", "",
                  f"{len(entries)} entries in the history:", ""]
         lines += [f"- {e.lstrip('-* ')}" for e in entries[:25]]
@@ -390,7 +396,7 @@ def derive(last, tags, messages, bots, files, first_release=False):
         return Verdict(0, "", "", entries, out + [
             "No `v*` tag reachable from HEAD, so there is **no baseline** to",
             "compute from, and nothing was tagged. A first release applies only",
-            f"to a repository with no `v*` tag at all that carries the `{OPT_IN}`",
+            f"to a repository with no `v*` tag at all that carries a {OPT_IN_TEXT}",
             "topic, read through the API."])
 
     if not messages:
@@ -452,8 +458,8 @@ def ready(last, tags, body):
         # NO TOPIC READ HERE: this mode asks no API. So the notice states the
         # rule rather than the outcome (yaadgaar 1105).
         return Verdict(0, "", "", [], out + [
-            "This repository carries **no** `v*` tag. If it carries the",
-            f"`{OPT_IN}` topic, the merge-time `version` job cuts `v{FIRST}`",
+            "This repository carries **no** `v*` tag. If it carries a",
+            f"{OPT_IN_TEXT} topic, the merge-time `version` job cuts `v{FIRST}`",
             "from a merge whose Changelog it can read. Otherwise it is not on",
             "the release model and this merge will not release."]), "notice"
     if not last:
