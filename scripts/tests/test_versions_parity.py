@@ -452,6 +452,6 @@ def test_accept_on_a_hook_asserted_tool_passes_the_gate(tree):
 
 def test_accept_on_a_tool_no_hook_asserts_is_refused(tree):
     """Only a hook reads `accept`; on any other tool it would be a promise nothing keeps."""
-    rewrite(tree, "versions.yaml", 'helm: { version: "3.18.4", sites: 6 }', 'helm: { version: "3.18.4", sites: 6, accept: ["3.19.0"] }')
+    rewrite(tree, "versions.yaml", 'helm: { version: "3.18.4", sites: 7 }', 'helm: { version: "3.18.4", sites: 7, accept: ["3.19.0"] }')
     problems = versions_parity.check(tree)
     assert any("helm" in p and "accept" in p for p in problems), problems

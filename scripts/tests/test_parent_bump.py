@@ -1084,8 +1084,9 @@ def test_a_configured_release_app_passes():
 # own chart gate is tested this way in `test_ci_verdict.py`, for the reason given
 # there: a string assertion reds on a revert and passes on every other predicate
 # with the same defect.
-def resolver(chart_result, repository):
+def resolver(chart_result, repository, detect_result="success"):
     values = {
+        "needs.detect.result": detect_result,
         "needs.chart.result": chart_result,
         "github.repository": repository,
     }
@@ -1125,6 +1126,13 @@ def test_the_parent_is_bumped_only_by_a_module_that_published_a_chart(
     assert ci_verdict.evaluate(condition(), resolver(result, repository)) is runs
 
 
+def test_a_failed_detect_admits_no_bump():
+    """Yaadgaar #1195: the job reads tool versions from `detect` under
+    `always()`, so a failed `detect` must not reach `setup-helm` with an
+    empty version (`test_versions_read_order.py`)."""
+    assert ci_verdict.evaluate(condition(), resolver("success", "yadgarhq/gateway", "failure")) is False
+
+
 # WHAT THIS TEST CANNOT SEE, NAMED RATHER THAN LEFT FOR THE NEXT READER TO
 # ASSUME. `ci_verdict.evaluate` reports the TRUTH VALUE of `if:`'s text — it
 # says nothing about whether GitHub would admit the job AT ALL, which is a
@@ -1136,8 +1144,11 @@ def test_the_parent_is_bumped_only_by_a_module_that_published_a_chart(
 
 
 def test_the_job_is_bounded_so_a_wedged_read_cannot_hold_a_runner():
-    """Every job here inherits GitHub's 360-minute default without one."""
-    assert workflow()["jobs"]["parent"]["timeout-minutes"] <= 10
+    """Every job here inherits GitHub's 360-minute default without one.
+
+    Thirty since yaadgaar #1195: the job runs yadgarhq/chart's own suite
+    before the write (`test_pin_parent_tests.py` holds the lower bound)."""
+    assert workflow()["jobs"]["parent"]["timeout-minutes"] <= 30
 
 
 def test_the_job_needs_the_chart_job_rather_than_the_image_job():
