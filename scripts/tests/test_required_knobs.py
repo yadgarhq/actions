@@ -58,23 +58,25 @@ def test_the_shipped_list_is_generated_from_the_vendored_plan_rows():
 
 
 def test_every_plan_row_is_accounted_for():
-    # 857 rows in fourteen per-chart tables at docs 3b3183b (tag P7 added `tag`, `tag-db`
+    # 983 rows in sixteen per-chart tables (tag P7 added `tag`, `tag-db`
     # and the gateway `tag.*` rows, then the 13 cache and Valkey rows of `tag`; memory P7 added the 62 rows
     # of `memory-db`, and memory M24 two more; background P3 and P12 added three `retention.*`
-    # rows and the seven-row `heat` table). A row the parser cannot read
+    # rows and the seven-row `heat` table; audit P5 added the 54-row `audit` and 69-row
+    # `audit-db` tables, gateway `sourceAddress.trustedProxyCidrs` and two iam
+    # `authEvents.*` rows). A row the parser cannot read
     # is an error, never a dropped row.
     rows = required_knobs.rows(FIXTURE.read_text(encoding="utf-8"))
-    assert len(rows) == 857
+    assert len(rows) == 983
     by_section = {}
     for section, _, _ in rows:
         by_section[section] = by_section.get(section, 0) + 1
     assert by_section == {
-        "gateway": 93, "iam": 67, "iam-db": 63, "task": 46, "task-db": 65,
+        "gateway": 94, "iam": 69, "iam-db": 63, "task": 46, "task-db": 65,
         "project": 46, "project-db": 64, "tag": 60, "tag-db": 64, "memory-db": 64,
-        "heat": 7, "platform": 163, "chart": 30, "seeder": 25,
+        "heat": 7, "audit": 54, "audit-db": 69, "platform": 163, "chart": 30, "seeder": 25,
     }
     required = sum(1 for _, _, klass in rows if klass.startswith("R-"))
-    assert required == 212
+    assert required == 247
 
 
 def test_the_parent_section_is_keyed_by_its_chart_name():
@@ -82,7 +84,7 @@ def test_the_parent_section_is_keyed_by_its_chart_name():
     charts = required_knobs.knobs(FIXTURE.read_text(encoding="utf-8"))
     assert set(charts) == {
         "gateway", "iam", "iam-db", "task", "task-db", "project", "project-db", "tag", "tag-db", "memory-db",
-        "heat", "platform", "yadgar", "seeder",
+        "heat", "audit", "audit-db", "platform", "yadgar", "seeder",
     }
     assert "global.hostname" in charts["yadgar"]["required"]
 
@@ -159,6 +161,23 @@ def test_the_background_retention_and_heat_knobs_are_classified():
     assert heat["required"] == ["decay.factor", "memory.host"]
     assert heat["default_ok"] == ["batch.size", "lease.ttlSeconds", "memory.port", "memory.requestTimeoutSeconds",
                                   "schedule.hourUtc"]
+
+
+def test_the_audit_knobs_are_classified():
+    # audit P5 (#838): audit-db retention.days is OA2 (a), DEFAULT-OK with a template
+    # `required` guard and a shipped 90; the broker and dialled hosts are R-c; the
+    # trusted proxy ranges are R-a as their pair trustedProxyHops; iam's relay knobs are OK.
+    charts = required_knobs.knobs(FIXTURE.read_text(encoding="utf-8"))
+    assert "retention.days" in charts["audit-db"]["default_ok"]
+    assert {"database.createAppAccount", "database.appUser", "database.appPasswordSecret",
+            "database.appPasswordJob.image"} <= set(charts["audit-db"]["default_ok"])
+    assert {"auditDb.host", "auditDb.tls.caSecret", "auditDb.tls.enabled", "nats.url", "nats.tls.enabled",
+            "nats.tls.caSecret"} <= set(charts["audit"]["required"])
+    assert "nats.tls.caSecretKey" in charts["audit"]["default_ok"]
+    assert "sourceAddress.trustedProxyCidrs" in charts["gateway"]["required"]
+    assert {"authEvents.relayPollSeconds", "authEvents.relayRequestTimeoutSeconds"} <= set(charts["iam"]["default_ok"])
+    # gateway audit.* (AU10 #851) is not built yet and has no row.
+    assert not [key for key in charts["gateway"]["required"] + charts["gateway"]["default_ok"] if key.startswith("audit.")]
 
 def test_a_grouped_row_expands_to_each_key():
     charts = required_knobs.knobs(FIXTURE.read_text(encoding="utf-8"))
