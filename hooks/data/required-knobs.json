@@ -2,8 +2,8 @@
   "source": {
     "repository": "yadgarhq/docs",
     "path": "plans/adr-0705-knob-classification.md",
-    "commit": "ef35c843c35ee57645097a680925b715e6d65780",
-    "sha256": "97c6c76f245f71dfef4526e9938580dd377e6b957a88359604ed426b2d942e2b"
+    "commit": "6d67ce95563bbff4365ad5b345aa15bc609f565a",
+    "sha256": "dcea6790bc7ba4d9b4c57a3c89d2aa5051ad7ae1a08ab9bbbb18a0e60fdd7334"
   },
   "charts": {
     "agent-prompt": {
@@ -410,6 +410,7 @@
         "block.host",
         "block.tls.caSecret",
         "block.tls.enabled",
+        "cors.allowHttpOrigins",
         "cors.allowedOrigins",
         "gateway.hostname",
         "iam.host",
@@ -465,6 +466,7 @@
         "clientCertificate.certSecretKey",
         "clientCertificate.keySecretKey",
         "clientCertificate.secret",
+        "cors.enabled",
         "credentialCache.ttlSeconds",
         "credentialLimits.attributed",
         "credentialLimits.unattributed",
@@ -477,6 +479,10 @@
         "iam.tls.domain",
         "image.digest",
         "image.tag",
+        "memory.port",
+        "memory.requestTimeoutSeconds",
+        "memory.tls.caSecretKey",
+        "memory.tls.domain",
         "nats.passwordSecret",
         "nats.passwordSecretKey",
         "nats.tls.caSecretKey",
@@ -487,6 +493,11 @@
         "project.tls.caSecretKey",
         "project.tls.domain",
         "projectValidation.registryPollSeconds",
+        "queue.noticeBreakerFailures",
+        "queue.noticeBreakerSeconds",
+        "queue.noticeTimeoutMilliseconds",
+        "queue.tls.caSecretKey",
+        "queue.tls.domain",
         "rateLimit.default",
         "rateLimit.limits",
         "rateLimit.passwordSecret",
@@ -515,7 +526,10 @@
         "topologySpread.topologyKey",
         "topologySpread.whenUnsatisfiable",
         "trustUnauthenticatedHeaders",
-        "valkey.tls.caSecretKey"
+        "valkey.tls.caSecretKey",
+        "wiki.requestTimeoutSeconds",
+        "wiki.tls.caSecretKey",
+        "wiki.tls.domain"
       ]
     },
     "heat": {
@@ -687,6 +701,8 @@
         "networkPolicy.enabled",
         "networkPolicy.scrapeFrom",
         "networkPolicy.scrapeFrom.namespace",
+        "projectValidation.mode",
+        "projectValidation.orgGrants",
         "tls.clientAuth",
         "tls.clientCaSecret",
         "tls.clientCaSecretKey",
@@ -1331,6 +1347,8 @@
       "required": [
         "global.hostname",
         "iam.networkPolicy.clients",
+        "memory-db.projectValidation.mode",
+        "memory-db.projectValidation.orgGrants",
         "seeder.iam.tls.caSecret",
         "seeder.project.tls.caSecret",
         "seeder.project.tls.clientCertSecret"
@@ -1351,6 +1369,9 @@
         "iam-db.autoscaling.enabled",
         "iam-db.database.create",
         "iam.autoscaling.enabled",
+        "memory-db.autoscaling.enabled",
+        "memory-db.database.create",
+        "memory.autoscaling.enabled",
         "platform.bootstrap.adminToken.secretName",
         "platform.bootstrap.create",
         "platform.bootstrap.iamKeys.create",
@@ -1367,6 +1388,9 @@
         "project-db.autoscaling.enabled",
         "project-db.database.create",
         "project.autoscaling.enabled",
+        "tag-db.autoscaling.enabled",
+        "tag-db.database.create",
+        "tag.autoscaling.enabled",
         "task-db.autoscaling.enabled",
         "task-db.database.create",
         "task.autoscaling.enabled"
