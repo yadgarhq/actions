@@ -58,27 +58,27 @@ def test_the_shipped_list_is_generated_from_the_vendored_plan_rows():
 
 
 def test_every_plan_row_is_accounted_for():
-    # 1269 rows in twenty per-chart tables (tag P7 added `tag`, `tag-db`
+    # 1321 rows in twenty per-chart tables (tag P7 added `tag`, `tag-db`
     # and the gateway `tag.*` rows, then the 13 cache and Valkey rows of `tag`; memory P7 added the 62 rows
     # of `memory-db`, and memory M24 two more; background P3 and P12 added three `retention.*`
     # rows and the seven-row `heat` table; audit P5 added the 54-row `audit` and 69-row
     # `audit-db` tables, gateway `sourceAddress.trustedProxyCidrs` and two iam
     # `authEvents.*` rows; agent-prompt, block P6 added the `agent-prompt`, `agent-prompt-db`,
-    # `block` and `block-db` tables and 21 gateway rows, 9 more `chart` rows; yaadgaar 1324 added 14 gateway, 2 `memory-db` and 8 `chart` rows). A row the parser cannot read
+    # `block` and `block-db` tables and 21 gateway rows, 9 more `chart` rows; yaadgaar 1324 added 14 gateway, 2 `memory-db` and 8 `chart` rows; yaadgaar 1273 added 53 `heat` rows and yaadgaar 1325 removed the gateway `projectValidation.mode` row). A row the parser cannot read
     # is an error, never a dropped row.
     rows = required_knobs.rows(FIXTURE.read_text(encoding="utf-8"))
-    assert len(rows) == 1269
+    assert len(rows) == 1321
     by_section = {}
     for section, _, _ in rows:
         by_section[section] = by_section.get(section, 0) + 1
     assert by_section == {
-        "gateway": 129, "iam": 69, "iam-db": 63, "task": 46, "task-db": 65,
+        "gateway": 128, "iam": 69, "iam-db": 63, "task": 46, "task-db": 65,
         "project": 46, "project-db": 64, "tag": 60, "tag-db": 64, "memory-db": 66,
-        "heat": 7, "audit": 54, "audit-db": 69,
+        "heat": 60, "audit": 54, "audit-db": 69,
         "agent-prompt": 47, "agent-prompt-db": 68, "block": 47, "block-db": 70, "platform": 163, "chart": 47, "seeder": 25,
     }
     required = sum(1 for _, _, klass in rows if klass.startswith("R-"))
-    assert required == 324
+    assert required == 338
 
 
 def test_the_parent_section_is_keyed_by_its_chart_name():
@@ -96,7 +96,7 @@ def test_a_hard_row_keeps_its_recommended_class():
     assert "image.repository" in charts["gateway"]["required"]  # R-c (HARD)
     assert "trustUnauthenticatedHeaders" in charts["gateway"]["default_ok"]  # OK (HARD)
     assert "nats.user" in charts["gateway"]["default_ok"]  # OK
-    assert "projectValidation.mode" in charts["gateway"]["required"]  # R-a
+    assert "projectValidation.orgGrants" in charts["gateway"]["required"]  # R-a
 
 
 def test_the_tag_knobs_follow_the_project_knobs():
@@ -160,9 +160,9 @@ def test_the_background_retention_and_heat_knobs_are_classified():
     assert "retention.claimDays" in charts["project-db"]["required"]
     assert "retention.tombstoneDays" not in charts["project-db"]["required"] + charts["project-db"]["default_ok"]
     heat = charts["heat"]
-    assert heat["required"] == ["decay.factor", "memory.host"]
-    assert heat["default_ok"] == ["batch.size", "lease.ttlSeconds", "memory.port", "memory.requestTimeoutSeconds",
-                                  "schedule.hourUtc"]
+    assert "decay.factor" in heat["required"]
+    assert "memory.host" in heat["required"]
+    assert {"batch.size", "lease.ttlSeconds", "memory.port", "memory.requestTimeoutSeconds", "schedule.hourUtc"} <= set(heat["default_ok"])
 
 
 def test_the_audit_knobs_are_classified():
@@ -255,3 +255,29 @@ def test_the_unlisted_gateway_and_chart_leaves_of_1324_are_classified():
         "memory.autoscaling.enabled", "memory-db.autoscaling.enabled", "memory-db.database.create",
     ):
         assert key in parent["default_ok"], key
+
+
+def test_the_removed_gateway_key_and_every_heat_leaf_of_1325_and_1273_are_classified():
+    # yaadgaar 1325: gateway 0.24.0 removed `projectValidation.mode` and refuses a render that sets it,
+    # so no row classifies it. yaadgaar 1273: every leaf of the heat chart v0.1.12 has a row.
+    charts = required_knobs.knobs(FIXTURE.read_text(encoding="utf-8"))
+    gateway = charts["gateway"]
+    assert "projectValidation.mode" not in gateway["required"] + gateway["default_ok"]
+    assert "projectValidation.orgGrants" in gateway["required"]
+    assert "projectValidation.registryPollSeconds" in gateway["default_ok"]
+    assert "projectValidation.mode" in charts["memory-db"]["required"]  # yaadgaar 1170, not ruled
+    heat = charts["heat"]
+    assert heat["required"] == sorted([
+        "decay.factor", "heatDb.enabled", "heatDb.host", "heatDb.tls.caSecret", "heatDb.tls.enabled",
+        "image.repository", "memory.host", "memory.tls.caSecret", "memory.tls.enabled",
+        "networkPolicy.clients", "networkPolicy.enabled", "networkPolicy.scrapeFrom",
+        "networkPolicy.scrapeFrom.namespace", "tls.clientAuth", "tls.clientCaSecret",
+        "tls.clientCaSecretKey", "tls.enabled",
+    ])
+    assert len(heat["required"]) + len(heat["default_ok"]) == 60
+    for key in (
+        "heatDb.port", "heatDb.requestTimeoutSeconds", "memory.tls.clientCertSecret", "heatDb.tls.clientCertSecret",
+        "server.limits.maxConnectionAgeSeconds", "image.digest", "terminationGracePeriodSeconds",
+        "clientCertificate.create", "clientCertificate.issuerRef.name", "topologySpread.whenUnsatisfiable",
+    ):
+        assert key in heat["default_ok"], key
