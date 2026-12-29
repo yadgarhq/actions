@@ -107,7 +107,15 @@ A `dig` has literal string keys, a `nil` or `""` fallback (anything else means
 `required` never fires), and as its map exactly `.Values.P`, `(.Values.P | default
 dict)` or that guarded `ternary` over one P. A field chain is read only on
 `(.Values.P | default dict)`. A variable, a computed key, a longer pipeline, a bare
-`.Values` or any other map stays UNRESOLVED_REQUIRED. Any
+`.Values` or any other map stays UNRESOLVED_REQUIRED.
+
+Inside a `range` or `with` body (and the body of an `else with`), `.` is the
+element, so `.Values...` is a field of the element, not the chart root: helm reads
+the element's `Values` key or fails (yaadgaar 1332). Every such `.Values` read is
+UNRESOLVED_REQUIRED, in each form above; `$.Values...` stays the root and resolves.
+A plain `else` of `range` or `with`, the condition of an `else with`, and the
+opener's own pipeline run with the outer `.`. A variable is read under the `.` of
+the place it is assigned. Any
 other operand is UNRESOLVED_REQUIRED, naming the file, the line and the form: a
 key the gate cannot name is a key it cannot judge, so it is red, not skipped. Also
 UNRESOLVED_REQUIRED: a `tpl` whose template string, a literal or a values string,
@@ -379,12 +387,50 @@ def strip_control(body: str) -> str:
     return body
 
 
+OPENER = re.compile(r"^(define|block|with|range|if|end|else|template)\b")
+REBINDING_ELSE = re.compile(r"^else\s+(with|range)\b")
+
+
+def dot_is_callers(stack: list, word: str) -> bool:
+    """`.` is the caller's context: no `with` or `range` rebound it since the enclosing define.
+
+    An `else ...` action is read under the `.` its block opened with, so its own
+    pipeline (the condition of an `else with`) skips the block it continues.
+    """
+    for kind, opened in reversed(stack[:-1] if word == "else" and stack else stack):
+        if kind == "define":
+            return True
+        if opened in ("with", "range"):
+            return False
+    return True
+
+
+def advance(stack: list, word: str, body: str, name=None) -> None:
+    """Move the open-block stack past one action that opens with `word`."""
+    if word == "end":
+        if stack:
+            stack.pop()
+    elif word in ("define", "block"):
+        stack.append(("define", name))
+    elif word in ("with", "range", "if"):
+        stack.append(("scope", word))
+    elif word == "else" and stack and stack[-1][0] == "scope":
+        # `else with X` (and `else range X`) rebinds `.` for the rest of the block; a
+        # plain `else` or `else if` runs with the `.` the block opened with.
+        stack[-1] = ("scope", "with" if REBINDING_ELSE.match(body) else "if")
+
+
 def bindings(source: str) -> dict:
-    """Every variable a file assigns, by name, with each right-hand side (None: bound by range/with)."""
+    """Every variable a file assigns, by name: (right-hand side, `.` is the caller's there), or None if bound by range/with."""
     found: dict = {}
+    stack: list = []
     for _, body, is_comment in actions(source):
         if is_comment:
             continue
+        opener = OPENER.match(body)
+        word = opener.group(1) if opener else ""
+        dot_root = dot_is_callers(stack, word)
+        advance(stack, word, body)
         binding = BINDING.match(body)
         if binding:
             for name in re.findall(r"\$(\w+)", binding.group("names")):
@@ -392,13 +438,24 @@ def bindings(source: str) -> dict:
             continue
         assignment = ASSIGNMENT.match(body)
         if assignment:
-            found.setdefault(assignment.group("name"), []).append(assignment.group("rhs").strip())
+            found.setdefault(assignment.group("name"), []).append((assignment.group("rhs").strip(), dot_root))
     return found
 
 
 class Resolver:
     def __init__(self, variables: dict):
         self.variables = variables
+        # False while `with` or `range` has rebound `.` (yaadgaar 1332): `.Values` is
+        # then a field of the element, never the root; `$.Values` still is the root.
+        self.dot_root = True
+
+    def values_root(self, text: str) -> str:
+        """The root `text` starts from; `.Values` under a rebound `.` is refused."""
+        if text == ".Values" or text.startswith(".Values."):
+            if not self.dot_root:
+                raise Refusal(f"`{text}` reads the value `with` or `range` rebound `.` to, not the chart root (write `$.Values`)")
+            return ".Values"
+        return "$.Values"
 
     def variable(self, name: str, depth: int) -> list:
         assigned = self.variables.get(name, [])
@@ -406,23 +463,26 @@ class Resolver:
             raise Refusal(f"`${name}` is not bound in this file")
         if len(assigned) > 1:
             raise Refusal(f"`${name}` is assigned {len(assigned)} times in this file")
-        rhs = assigned[0]
-        if rhs is None or depth > 8:
+        if assigned[0] is None or depth > 8:
             raise Refusal(f"`${name}` is not bound to a plain values path (bound by range or with)")
+        rhs, dot_root = assigned[0]
+        # The right-hand side is read under the `.` of the place it is assigned.
+        outer, self.dot_root = self.dot_root, dot_root
         try:
             pipeline = parse(rhs)
             if len(pipeline) != 1:
                 raise Refusal("a pipeline")
             return self.command(pipeline[0], depth + 1)
-        except Refusal:
-            raise Refusal(f"`${name}` is not bound to a plain values path: `{rhs}`") from None
+        except Refusal as error:
+            raise Refusal(f"`${name}` is not bound to a plain values path: `{rhs}` ({error})") from None
+        finally:
+            self.dot_root = outer
 
     def word(self, text: str, depth: int) -> list:
         for root in (".Values", "$.Values"):
-            if text == root:
-                return []
-            if text.startswith(root + "."):
-                return text[len(root) + 1 :].split(".")
+            if text == root or text.startswith(root + "."):
+                self.values_root(text)
+                return text[len(root) + 1 :].split(".") if text != root else []
         if text.startswith("$") and len(text) > 1:
             name, _, rest = text[1:].partition(".")
             base = self.variable(name, depth)
@@ -431,20 +491,19 @@ class Resolver:
             raise Refusal(f"`{text}` is relative to `.`, which this gate does not track")
         raise Refusal(f"`{text}` is not a values path")
 
-    @staticmethod
-    def values_word(term) -> str:
+    def values_word(self, term) -> str:
         """`.Values.P` or `$.Values.P`, never a variable, never the bare `.Values`: its dotted P."""
         if isinstance(term, Word):
             for root in (".Values.", "$.Values."):
                 if term.text.startswith(root) and SEGMENT_CHAIN.match(term.text[len(root) :]):
+                    self.values_root(term.text)
                     return term.text[len(root) :]
         raise Refusal("not `.Values.<path>`")
 
-    @classmethod
-    def defaulted_map(cls, term) -> list:
+    def defaulted_map(self, term) -> list:
         """The values path of `.Values.P` or `(.Values.P | default dict)`; anything else is refused."""
         if isinstance(term, Word):
-            return cls.values_word(term).split(".")
+            return self.values_word(term).split(".")
         if (
             isinstance(term, Group)
             and len(term.pipeline) == 2
@@ -455,11 +514,10 @@ class Resolver:
             and isinstance(term.pipeline[1][1], Word)
             and term.pipeline[1][1].text == "dict"
         ):
-            return cls.values_word(term.pipeline[0][0]).split(".")
+            return self.values_word(term.pipeline[0][0]).split(".")
         raise Refusal("not `.Values.<path>` or `(.Values.<path> | default dict)`")
 
-    @classmethod
-    def dig_map(cls, term) -> list:
+    def dig_map(self, term) -> list:
         """The map a `dig` reads: `.Values.P`, `(.Values.P | default dict)` or the guarded `ternary` over P."""
         if isinstance(term, Group) and len(term.pipeline) == 1 and term.pipeline[0] and isinstance(term.pipeline[0][0], Word) and term.pipeline[0][0].text == "ternary":
             command = term.pipeline[0]
@@ -476,11 +534,13 @@ class Resolver:
                 and isinstance(command[3].pipeline[0][1], Text)
                 and command[3].pipeline[0][1].text == "map"
             ):
-                path = cls.values_word(command[1])
-                if cls.values_word(command[3].pipeline[0][2]) == path:
+                # Both reads go through values_word, so a rebound `.Values.P` is refused
+                # and the two can only name one object: P at the root.
+                path = self.values_word(command[1])
+                if self.values_word(command[3].pipeline[0][2]) == path:
                     return path.split(".")
             raise Refusal("a `ternary` that is not `(ternary .Values.P dict (kindIs \"map\" .Values.P))`")
-        return cls.defaulted_map(term)
+        return self.defaulted_map(term)
 
     def dig(self, command: list) -> list:
         """`dig "k1" "k2" <nil or ""> <map>`: the map's path, then the keys."""
@@ -548,10 +608,6 @@ class Facts:
     unspelled: set = field(default_factory=set)
 
 
-OPENER = re.compile(r"^(define|block|with|range|if|end|else|template)\b")
-REBINDING_ELSE = re.compile(r"^else\s+(with|range)\b")
-
-
 def template_facts(source: str, where: str) -> Facts:
     facts = Facts()
     try:
@@ -571,18 +627,12 @@ def template_facts(source: str, where: str) -> Facts:
             continue
         at = f"{where}:{line_of(source, offset)}"
         define = next((name for kind, name in reversed(stack) if kind == "define"), None)
-        dot_root = True
-        for kind, _ in reversed(stack):
-            if kind == "define":
-                break
-            if _ in ("with", "range"):
-                dot_root = False
-                break
         opener = OPENER.match(body)
         word = opener.group(1) if opener else ""
+        dot_root = dot_is_callers(stack, word)
+        resolver.dot_root = dot_root
         if word == "end":
-            if stack:
-                stack.pop()
+            advance(stack, word, body)
             continue
         try:
             if word == "template":
@@ -614,12 +664,9 @@ def template_facts(source: str, where: str) -> Facts:
                 context = pipeline[0][1] if len(pipeline[0]) > 1 else None
                 root = isinstance(context, Word) and (context.text == "$" or (context.text == "." and dot_root))
                 facts.sites.append((at, head.text if isinstance(head, Text) else None, root, describe_term(context), define))
-            stack.append(("define", head.text if isinstance(head, Text) else None))
-        elif word in ("with", "range", "if"):
-            stack.append(("scope", word))
-        elif word == "else" and stack and REBINDING_ELSE.match(body):
-            # `else with X` (and `else range X`) rebinds `.` for the rest of the block.
-            stack[-1] = ("scope", "with")
+            advance(stack, word, body, head.text if isinstance(head, Text) else None)
+        else:
+            advance(stack, word, body)
     return facts
 
 
