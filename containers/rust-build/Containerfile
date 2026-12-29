@@ -3,7 +3,7 @@
 FROM docker.io/library/rust:1.100-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d
 
 LABEL org.opencontainers.image.source="https://github.com/yadgarhq/actions"
-LABEL org.opencontainers.image.description="Build base for Rust modules: pinned toolchain, musl target, cargo-chef, protoc."
+LABEL org.opencontainers.image.description="Build base for Rust modules: pinned toolchain, musl and wasm32 targets, cargo-chef, protoc."
 
 # THE SECURITY SUITE IS TAKEN WHOLESALE, WHICH IS WHY NO PACKAGE IS NAMED HERE
 # FOR ITS CVEs. `apt-get upgrade` below takes every update Debian has published
@@ -104,7 +104,16 @@ RUN apt-get update \
 # cargo-chef separates dependency compilation from source compilation, so a
 # source-only change does not rebuild every dependency. With ~61 modules sharing
 # a dependency set that is the difference between a fast loop and a slow one.
-RUN rustup target add x86_64-unknown-linux-musl \
+#
+# The wasm32-unknown-unknown target is for the web interface (web P4, yaadgaar
+# 973): its crates build to WASM. ADDITIVE: an installed target is used only by a
+# build that names it with `--target`, so every musl or host build is unchanged.
+# Its standard library comes from the same toolchain the digest-pinned base
+# carries, so it needs no pin of its own. The bundler the framework spike names
+# (W3) is not here yet; it lands in its own pull request, pinned by version.
+# `scripts/tests/test_rust_build_targets.py` holds both targets and refuses any
+# line that moves cargo's default target.
+RUN rustup target add x86_64-unknown-linux-musl wasm32-unknown-unknown \
     && cargo install cargo-chef --locked --version 0.1.71
 
 # NO `USER` HERE, deliberately, and trivy DS-0002 will flag it. This image is a
