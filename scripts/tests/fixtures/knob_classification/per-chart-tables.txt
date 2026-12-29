@@ -1,8 +1,8 @@
 source-repository: yadgarhq/docs
 source-path: plans/adr-0705-knob-classification.md
-source-commit: 4ce53fd9699a9741ed1d6573684dcaa2ad318f28
-source-sha256: 0288b5b4db37827b727c78aad1937beb90dd9c14b0d2086d9a84c70aa0ef4e9b
-source-lines: 87-1508
+source-commit: d4ce225f22c6f3276f390e84e0fbc4a05387228a
+source-sha256: d080ec798599868959a3ac05cca8a6433e7e4463f6ac11ca997df548108e1398
+source-lines: 89-1510
 
 ## Per-chart tables
 
@@ -183,7 +183,7 @@ source-lines: 87-1508
 | `nats.tls.clientKeySecretKey`            | OK         | key name inside a named Secret; template `required` refuses empty; wrong key fails mount, weakens nothing (deployment.yaml:907)                                               | default `"tls.key"`                                              |
 | `login.responseFloorMs`                  | OK (HARD)  | timing floor (template `required`s non-empty) (deployment.yaml:447, render-checks.yaml:371)                                                                                   | default `250`                                                    |
 | `redeemEnrolment.responseFloorMs`        | OK (HARD)  | timing floor (template `required`s non-empty) (deployment.yaml:455, render-checks.yaml:372)                                                                                   | default `750`                                                    |
-| `credential.lifetimeSeconds`             | R-a (HARD) | credential lifetime (ticket (a) wording); default 90 days (deployment.yaml:463 (via parent object))                                                                           | default `7776000`                                                |
+| `credential.lifetimeSeconds`             | OK (HARD)  | ADR-0972 rules the default: 90 days, never-expires refused; `required` refuses empty (deployment.yaml:463 (via parent object))                                                | default `7776000`                                                |
 | `adminFromTeam`                          | R-a (HARD) | grants admin by team membership; default false, argocd sets true (deployment.yaml:468, render-checks.yaml:149)                                                                | default `false`                                                  |
 | `keyIdentity.adopt`                      | OK (HARD)  | rollout stage gate observe->adopt; mismatch fails closed on every pod (deployment.yaml:475 (via parent object))                                                               | default `"observe"`                                              |
 | `enrolment.enabled`                      | OK (HARD)  | off-switch for IssueEnrolment (_hostname.tpl:35, deployment.yaml:493)                                                                                                         | default `true`                                                   |
