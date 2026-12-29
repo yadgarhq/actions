@@ -1,8 +1,8 @@
 source-repository: yadgarhq/docs
 source-path: plans/adr-0705-knob-classification.md
-source-commit: 1e4167a604a33be908de23fc2123300e627de258
-source-sha256: 86e17fa13aead3dc9d788e367311cf5341273b5f4cadc0557c1df8db9c4ed708
-source-lines: 92-1589
+source-commit: e6c271fe52467d16740a2436153d7c1c671b04e2
+source-sha256: a79de05a392bf71faad4750dc35a73d5401d799856b91f18ea91f52b5fcfc54f
+source-lines: 94-1591
 
 ## Per-chart tables
 
