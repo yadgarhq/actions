@@ -685,9 +685,12 @@ def test_a_top_level_dynamic_include_under_the_root_stays_accepted(tmp_path):
     assert run(tmp_path).returncode == 0
 
 
+# `else with` follows only a `with` (helm 4.3.3 and 3.18.4: after an `if` or a
+# `range` it is a parse error). `else range` parses after no block at all; the gate
+# still reads it as a rebinding, so a Go release that adds it is read fail-closed.
 @pytest.mark.parametrize("branch", ["else with", "else range"])
 def test_else_with_rebinds_dot(tmp_path, branch):
-    call = f'{{{{ if .Values.q }}}}{{{{ {branch} .Values.sub }}}}{{{{ include "x" . }}}}{{{{ end }}}}\n'
+    call = f'{{{{ with .Values.q }}}}x{{{{ {branch} .Values.sub }}}}{{{{ include "x" . }}}}{{{{ end }}}}\n'
     chart(tmp_path, "b: 1\n", templates={"_h.tpl": X_HELPER, "t.yaml": call})
     result = run(tmp_path)
     assert result.returncode == 1 and "UNRESOLVED_REQUIRED" in result.stdout
@@ -1404,7 +1407,7 @@ REBOUND_REFUSED = [
     '{{ range .Values.w }}{{ with .x }}{{ else }}{{ required "m" .Values.P.a }}{{ end }}{{ end }}',
     '{{ range .Values.w }}{{ with .x }}x{{ else with required "m" .Values.P.a }}{{ end }}{{ end }}',
     # the body of an `else with`
-    '{{ if .Values.q }}{{ else with .Values.w }}{{ required "m" .Values.P.a }}{{ end }}',
+    '{{ with .Values.q }}x{{ else with .Values.r }}y{{ else with .Values.w }}{{ required "m" .Values.P.a }}{{ end }}',
     '{{ with .Values.q }}{{ else with .Values.w }}{{ required "m" .Values.P.a }}{{ end }}',
     # a variable assigned while `.` is rebound
     '{{ range .Values.w }}{{ $v := .Values.P }}{{ required "m" $v.a }}{{ end }}',
@@ -1436,14 +1439,16 @@ REBOUND_RESOLVED = [
     # a plain `else` of `range` or `with` runs with the outer `.`
     ('{{ range .Values.w }}x{{ else }}{{ required "m" .Values.P.a }}{{ end }}', ["P.a"]),
     ('{{ with .Values.w }}x{{ else }}{{ required "m" .Values.P.a }}{{ end }}', ["P.a"]),
-    ('{{ if .Values.q }}{{ else with .Values.w }}x{{ else }}{{ required "m" .Values.P.a }}{{ end }}', ["P.a"]),
-    # the condition of an `else with` is read under the outer `.`
+    ('{{ with .Values.q }}{{ else with .Values.w }}x{{ else }}{{ required "m" .Values.P.a }}{{ end }}', ["P.a"]),
+    # the condition of an `else with` is read under the outer `.`, also in a chain
     ('{{ with .Values.q }}x{{ else with required "m" .Values.P.a }}{{ end }}', ["P.a"]),
+    ('{{ with .Values.q }}x{{ else with .Values.r }}y{{ else with required "m" .Values.P.a }}{{ end }}', ["P.a"]),
     # after the block ends, `.` is the root again
     ('{{ range .Values.w }}{{ end }}{{ required "m" .Values.P.a }}', ["P.a"]),
     # a variable assigned under the root `.` and used in a block
     ('{{ $v := .Values.P }}{{ range .Values.w }}{{ required "m" $v.a }}{{ end }}', ["P.a"]),
     ('{{ range .Values.w }}{{ $v := $.Values.P }}{{ required "m" $v.a }}{{ end }}', ["P.a"]),
+    ('{{ $v := .Values.P }}{{ with .Values.w }}{{ required "m" (get $v "a") }}{{ end }}', ["P.a"]),
     # outside a rebound `.`, `$.Values.P` and `.Values.P` are one object
     ('{{ required "m" (dig "a" nil (ternary $.Values.P dict (kindIs "map" .Values.P))) }}', ["P.a"]),
 ]
@@ -1472,3 +1477,115 @@ def test_an_include_in_a_plain_else_runs_under_the_root(tmp_path, block):
     call = f'{{{{ {block} .Values.q }}}}x{{{{ else }}}}{{{{ include "x" . }}}}{{{{ end }}}}\n'
     chart(tmp_path, "b: 1\n", templates={"_h.tpl": X_HELPER, "t.yaml": call})
     assert run(tmp_path).returncode == 0
+
+
+@pytest.mark.parametrize("chain", ["", '{{ else with .Values.r }}y'])
+def test_an_include_in_an_else_with_condition_runs_under_the_outer_dot(tmp_path, chain):
+    call = '{{ with .Values.q }}x' + chain + '{{ else with include "x" . }}{{ end }}\n'
+    chart(tmp_path, "b: 1\n", templates={"_h.tpl": X_HELPER, "t.yaml": call})
+    assert run(tmp_path).returncode == 0
+
+
+# ---------------- `$.Values` in a template body that assigns `$` (yaadgaar 1334)
+#
+# Go lets a template assign `$` (`$ = x`, `$ := x`, and the openers `with $ :=`,
+# `range $ :=`, `range $i, $ :=`, `if $ :=`), and helm honours it: `$.Values.P.a` then
+# reads x's `Values`, not the chart root. Measured on helm 4.3.3 and 3.18.4: `$ =`
+# outlives the block's `end` and reaches an earlier read on the next `range` pass;
+# `$ :=` ends at the block's `end`; a define body is a template of its own, so an
+# assignment does not cross a define boundary either way; `.Values` is unaffected.
+# The gate refuses every `$.Values` read, and treats `$` as no root context, in a
+# template body (the file's top level, or one define or block body) that assigns `$`.
+
+DOLLAR_REFUSED = [
+    # the task's three repros
+    '{{ $ = .Values.v }}{{ required "m" $.Values.P.a }}',
+    '{{ $ := .Values.v }}{{ required "m" $.Values.P.a }}',
+    '{{ range .Values.w }}{{ $ = . }}{{ end }}{{ required "m" $.Values.P.a }}',
+    # spelling: no spaces, inside parentheses
+    '{{ $:=.Values.v }}{{ required "m" $.Values.P.a }}',
+    '{{ print ($ = .Values.v) }}{{ required "m" $.Values.P.a }}',
+    # the openers that declare `$`
+    '{{ with $ := .Values.v }}{{ required "m" $.Values.P.a }}{{ end }}',
+    '{{ range $ := .Values.w }}{{ required "m" $.Values.P.a }}{{ end }}',
+    '{{ range $i, $ := .Values.w }}{{ required "m" $.Values.P.a }}{{ end }}',
+    '{{ range $, $e := .Values.w }}{{ required "m" $.Values.P.a }}{{ end }}',
+    '{{ if $ := .Values.v }}{{ required "m" $.Values.P.a }}{{ end }}',
+    # `$ =` in a block reaches past its `end`, and back to an earlier read in a loop
+    '{{ if .Values.q }}{{ $ = .Values.v }}{{ end }}{{ required "m" $.Values.P.a }}',
+    '{{ range .Values.w }}{{ required "m" $.Values.P.a }}{{ $ = . }}{{ end }}',
+    # inside a define body
+    '{{ define "d" }}{{ $ = .x }}{{ required "m" $.Values.P.a }}{{ end }}',
+    # every resolved form
+    '{{ $ = .Values.v }}{{ $.Values.P.a | required "m" }}',
+    '{{ $ = .Values.v }}{{ required "m" (index $.Values "P" "a") }}',
+    '{{ $ = .Values.v }}{{ required "m" (get $.Values.P "a") }}',
+    '{{ $ = .Values.v }}{{ required "m" (dig "a" nil $.Values.P) }}',
+    '{{ $ = .Values.v }}{{ required "m" ($.Values.P | default dict).a }}',
+    '{{ $ = .Values.v }}{{ required "m" (dig "a" nil (ternary $.Values.P dict (kindIs "map" $.Values.P))) }}',
+    '{{ $ = .Values.v }}{{ tpl $.Values.t . }}',
+    # a variable assigned from `$.Values` in such a body
+    '{{ $ = .Values.v }}{{ $p := $.Values.P }}{{ required "m" $p.a }}',
+]
+
+
+@pytest.mark.parametrize("source", DOLLAR_REFUSED)
+def test_dollar_values_in_a_body_that_assigns_dollar_is_unresolved(source):
+    found, refused = paths(source)
+    assert found == [] and len(refused) == 1 and "`$`" in refused[0], (found, refused)
+
+
+DOLLAR_RESOLVED = [
+    # `.Values` is not `$`: an assignment to `$` leaves `.` at the root
+    ('{{ $ = .Values.v }}{{ required "m" .Values.P.a }}', ["P.a"]),
+    # a define body is a template of its own, in both directions
+    ('{{ define "d" }}{{ $ = .x }}{{ end }}{{ required "m" $.Values.P.a }}', ["P.a"]),
+    ('{{ $ = .Values.v }}{{ define "d" }}{{ required "m" $.Values.P.a }}{{ end }}', ["P.a"]),
+    # not an assignment to `$`: a string, another variable, a range pair
+    ('{{ $s := "$ = x" }}{{ required "m" $.Values.P.a }}', ["P.a"]),
+    ('{{ $x := 1 }}{{ $x = 2 }}{{ required "m" $.Values.P.a }}', ["P.a"]),
+    ('{{ range $i, $e := .Values.w }}{{ end }}{{ required "m" $.Values.P.a }}', ["P.a"]),
+]
+
+
+@pytest.mark.parametrize("source, expected", DOLLAR_RESOLVED)
+def test_dollar_values_resolves_where_its_body_does_not_assign_dollar(source, expected):
+    assert paths(source) == (expected, [])
+
+
+def test_the_dollar_repro_is_red_end_to_end(tmp_path):
+    # helm renders 5 from v; the gate read the root `P.a`, found no default and was green.
+    chart(tmp_path, "v:\n  Values:\n    P:\n      a: 5\n", templates={"t.yaml": '{{ $ = .Values.v }}{{ required "m" $.Values.P.a }}\n'})
+    result = run(tmp_path)
+    assert result.returncode == 1 and "UNRESOLVED_REQUIRED" in result.stdout and "t.yaml:1" in result.stdout, result.stdout
+
+
+def test_an_include_of_a_reassigned_dollar_is_not_the_root(tmp_path):
+    chart(tmp_path, "b: 1\n", templates={"_h.tpl": X_HELPER, "t.yaml": '{{ $ = .Values.v }}{{ include "x" $ }}\n'})
+    result = run(tmp_path)
+    assert result.returncode == 1 and "UNRESOLVED_REQUIRED" in result.stdout and "`$`" in result.stdout, result.stdout
+
+
+def test_a_define_that_reassigns_dollar_and_hands_it_on_is_judged(tmp_path):
+    d = '{{- define "d" -}}{{ $ = .sub }}{{ include "x" $ }}{{- end -}}\n'
+    chart(tmp_path, "b: 1\n", templates={"_h.tpl": X_HELPER + d, "t.yaml": '{{ include "d" . }}\n'})
+    result = run(tmp_path)
+    assert result.returncode == 1 and "UNRESOLVED_REQUIRED" in result.stdout and "`$`" in result.stdout, result.stdout
+
+
+# ---------------- `if $v := X` binds `$v` to X; the `.` is not rebound (yaadgaar 1334 F3)
+
+IF_BINDING = [
+    ('{{ if $v := .Values.P }}{{ required "m" $v.a }}{{ end }}', ["P.a"]),
+    ('{{ if .Values.q }}{{ else if $v := .Values.P }}{{ required "m" (get $v "a") }}{{ end }}', ["P.a"]),
+]
+
+
+@pytest.mark.parametrize("source, expected", IF_BINDING)
+def test_an_if_binding_resolves_like_an_assignment(source, expected):
+    assert paths(source) == (expected, [])
+
+
+def test_an_if_binding_under_a_rebound_dot_is_unresolved():
+    found, refused = paths('{{ range .Values.w }}{{ if $v := .Values.P }}{{ required "m" $v.a }}{{ end }}{{ end }}')
+    assert found == [] and len(refused) == 1, (found, refused)

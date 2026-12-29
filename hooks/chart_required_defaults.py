@@ -95,7 +95,8 @@ counts only as the function a command calls, so `(list "off" "required")` and
     required "m" $.Values.a.b           .Values.a.b | required "m"
     required "m" $v.b                   required "m" (get $v "b")
 
-where `$v` is assigned exactly once in the file, to a plain values path. Also
+where `$v` is assigned exactly once in the file, to a plain values path (an
+`if $v := .Values.a` counts as that assignment: it leaves `.` alone). Also
 resolved (yaadgaar 1303), each to its key path and judged as arm (a):
 
     required "m" (.Values.a | default dict).b.c       -> a.b.c
@@ -112,9 +113,17 @@ dict)` or that guarded `ternary` over one P. A field chain is read only on
 Inside a `range` or `with` body (and the body of an `else with`), `.` is the
 element, so `.Values...` is a field of the element, not the chart root: helm reads
 the element's `Values` key or fails (yaadgaar 1332). Every such `.Values` read is
-UNRESOLVED_REQUIRED, in each form above; `$.Values...` stays the root and resolves.
+UNRESOLVED_REQUIRED, in each form above; `$.Values...` resolves at the root there.
 A plain `else` of `range` or `with`, the condition of an `else with`, and the
-opener's own pipeline run with the outer `.`. A variable is read under the `.` of
+opener's own pipeline run with the outer `.`.
+
+`$` is the root only while nothing assigns it (yaadgaar 1334). Go lets a template
+assign `$` (`$ = x`, `$ := x`, `with $ :=`, `range $i, $ :=`, `if $ :=`), and helm
+honours it. Measured on helm 4.3.3 and 3.18.4: `$ =` outlives the block's `end` and
+reaches an earlier read on the next `range` pass, and no assignment crosses a define
+boundary. So in a template body (the file's top level, or one define or block body)
+that assigns `$` anywhere, every `$.Values...` read is UNRESOLVED_REQUIRED, in each
+form above, and `$` is no root context. A variable is read under the `.` and `$` of
 the place it is assigned. Any
 other operand is UNRESOLVED_REQUIRED, naming the file, the line and the form: a
 key the gate cannot name is a key it cannot judge, so it is red, not skipped. Also
@@ -130,8 +139,9 @@ helper named dynamically) a context other than its caller's, since the helper's
 `.Values.x` then names a different key. When NO helper in the chart reaches
 `required` or a `tpl`, a helper reached only through a dynamic name is still
 refused under another context, as UNRESOLVED_INCLUDE: the gate cannot follow the
-name (a subchart's helper, say), and says so rather than claim a `required`. The caller's context is `$`, or a
-`.` that no `with`, `range`, `else with` or `else range` has rebound. At top level
+name (a subchart's helper, say), and says so rather than claim a `required`. The caller's context is `$` in a
+template body that does not assign `$`, or a `.` that no `with`, `range` or `else
+with` has rebound. At top level
 that is the chart root. Inside a define it is the define's own argument, NEVER the
 root: such a site is not refused itself, it makes the define reaching, and the
 define's own callers are judged instead. Every
@@ -209,6 +219,8 @@ SEGMENT_CHAIN = re.compile(r"^[A-Za-z0-9_\-]+(\.[A-Za-z0-9_\-]+)*$")
 ADOPTED = re.compile(r"(?<![\w-])" + re.escape(HOOK) + r"(?![\w-])")
 ASSIGNMENT = re.compile(r"^\$(?P<name>\w+)\s*:?=\s*(?P<rhs>.+)$", re.S)
 BINDING = re.compile(r"^(?:range|with)\s+(?P<names>\$\w+(?:\s*,\s*\$\w+)?)\s*:?=", re.S)
+# `if $v := X` (and `else if`) binds `$v` to X and leaves `.` alone (yaadgaar 1334).
+IF_BINDING = re.compile(r"^(?:else\s+)?if\s+\$(?P<name>\w+)\s*:?=\s*(?P<rhs>.+)$", re.S)
 CONTROL = re.compile(r"^(?:else\s+if|else\s+with|if|with|range|else|end|define|block|template|break|continue)\b")
 
 
@@ -388,6 +400,9 @@ def strip_control(body: str) -> str:
 
 
 OPENER = re.compile(r"^(define|block|with|range|if|end|else|template)\b")
+# `else range` is a parse error in helm 4.3.3 and 3.18.4, as is `else with` after
+# anything but a `with`. The gate still reads `else range` as a rebinding, so a Go
+# release that adds it is read fail-closed rather than as the root (yaadgaar 1334).
 REBINDING_ELSE = re.compile(r"^else\s+(with|range)\b")
 
 
@@ -420,11 +435,59 @@ def advance(stack: list, word: str, body: str, name=None) -> None:
         stack[-1] = ("scope", "with" if REBINDING_ELSE.match(body) else "if")
 
 
+def assigns_dollar(body: str) -> bool:
+    """The action assigns `$` itself: `$ = x`, `$ := x`, `($ = x)`, or `$` in a `with`, `range` or `if` declaration.
+
+    Read from the token stream, so a `$ =` inside a string literal is no assignment.
+    An action the tokeniser refuses counts as one: fail closed.
+    """
+    try:
+        words = [token[1] for token in tokens(body) if token[0] == "word"]
+    except Refusal:
+        return True
+    for index, word in enumerate(words):
+        after = words[index + 1] if index + 1 < len(words) else ""
+        if re.match(r"^\$:?=", word) or word == "$," or (word == "$" and re.match(r"^(:?=|,)", after)):
+            return True
+    return False
+
+
+def dollar_rebound(every: list) -> set:
+    """The offsets of the actions where `$` may not be the caller's context (yaadgaar 1334).
+
+    Go scopes `$` per template body: the file's top level, or one define or block
+    body. Measured on helm 4.3.3 and 3.18.4: `$ =` outlives the block's `end` and
+    reaches an earlier read on the next `range` pass, and no assignment crosses a
+    define boundary. So every action of a body that assigns `$` anywhere is listed.
+    """
+    bodies = [[[], False]]  # per open template body: [action offsets, assigns `$`]
+    blocks: list = []  # per open block: True when it is a define or block body
+    done = []
+    for offset, body, is_comment in every:
+        if is_comment:
+            continue
+        opener = OPENER.match(body)
+        word = opener.group(1) if opener else ""
+        bodies[-1][0].append(offset)
+        if assigns_dollar(body):
+            bodies[-1][1] = True
+        if word in ("define", "block"):
+            blocks.append(True)
+            bodies.append([[], False])
+        elif word in ("with", "range", "if"):
+            blocks.append(False)
+        elif word == "end" and blocks and blocks.pop():
+            done.append(bodies.pop())
+    return {offset for offsets, assigns in done + bodies if assigns for offset in offsets}
+
+
 def bindings(source: str) -> dict:
-    """Every variable a file assigns, by name: (right-hand side, `.` is the caller's there), or None if bound by range/with."""
+    """Every variable a file assigns, by name: (right-hand side, `.` is the caller's there, `$` is), or None if bound by range/with."""
     found: dict = {}
     stack: list = []
-    for _, body, is_comment in actions(source):
+    every = list(actions(source))
+    rebound = dollar_rebound(every)
+    for offset, body, is_comment in every:
         if is_comment:
             continue
         opener = OPENER.match(body)
@@ -436,9 +499,9 @@ def bindings(source: str) -> dict:
             for name in re.findall(r"\$(\w+)", binding.group("names")):
                 found.setdefault(name, []).append(None)
             continue
-        assignment = ASSIGNMENT.match(body)
+        assignment = ASSIGNMENT.match(body) or IF_BINDING.match(body)
         if assignment:
-            found.setdefault(assignment.group("name"), []).append((assignment.group("rhs").strip(), dot_root))
+            found.setdefault(assignment.group("name"), []).append((assignment.group("rhs").strip(), dot_root, offset not in rebound))
     return found
 
 
@@ -446,8 +509,11 @@ class Resolver:
     def __init__(self, variables: dict):
         self.variables = variables
         # False while `with` or `range` has rebound `.` (yaadgaar 1332): `.Values` is
-        # then a field of the element, never the root; `$.Values` still is the root.
+        # then a field of the element, never the root.
         self.dot_root = True
+        # False in a template body that assigns `$` (yaadgaar 1334): `$.Values` then
+        # reads what was assigned, not the root.
+        self.dollar_root = True
 
     def values_root(self, text: str) -> str:
         """The root `text` starts from; `.Values` under a rebound `.` is refused."""
@@ -455,6 +521,8 @@ class Resolver:
             if not self.dot_root:
                 raise Refusal(f"`{text}` reads the value `with` or `range` rebound `.` to, not the chart root (write `$.Values`)")
             return ".Values"
+        if not self.dollar_root:
+            raise Refusal(f"`{text}` reads what this template body assigns to `$`, not the chart root")
         return "$.Values"
 
     def variable(self, name: str, depth: int) -> list:
@@ -465,9 +533,10 @@ class Resolver:
             raise Refusal(f"`${name}` is assigned {len(assigned)} times in this file")
         if assigned[0] is None or depth > 8:
             raise Refusal(f"`${name}` is not bound to a plain values path (bound by range or with)")
-        rhs, dot_root = assigned[0]
-        # The right-hand side is read under the `.` of the place it is assigned.
-        outer, self.dot_root = self.dot_root, dot_root
+        rhs, dot_root, dollar_root = assigned[0]
+        # The right-hand side is read under the `.` and `$` of the place it is assigned.
+        outer = (self.dot_root, self.dollar_root)
+        self.dot_root, self.dollar_root = dot_root, dollar_root
         try:
             pipeline = parse(rhs)
             if len(pipeline) != 1:
@@ -476,7 +545,7 @@ class Resolver:
         except Refusal as error:
             raise Refusal(f"`${name}` is not bound to a plain values path: `{rhs}` ({error})") from None
         finally:
-            self.dot_root = outer
+            self.dot_root, self.dollar_root = outer
 
     def word(self, text: str, depth: int) -> list:
         for root in (".Values", "$.Values"):
@@ -617,10 +686,11 @@ def template_facts(source: str, where: str) -> Facts:
         facts.refused.append((f"{where}: {error}", None))
         return facts
     resolver = Resolver(variables)
+    rebound = dollar_rebound(every)
     # Open blocks, innermost last: ("define", name) or ("scope", word). `.` is the
     # caller's context only when nothing rebound it since the enclosing define: no
-    # `with`, `range`, `else with` or `else range`. Inside a define, `.` and `$` are
-    # the define's argument, never the chart root.
+    # `with`, `range` or `else with`. `$` is, unless its template body assigns `$`.
+    # Inside a define, `.` and `$` are the define's argument, never the chart root.
     stack: list = []
     for offset, body, is_comment in every:
         if is_comment:
@@ -630,7 +700,8 @@ def template_facts(source: str, where: str) -> Facts:
         opener = OPENER.match(body)
         word = opener.group(1) if opener else ""
         dot_root = dot_is_callers(stack, word)
-        resolver.dot_root = dot_root
+        dollar_root = offset not in rebound
+        resolver.dot_root, resolver.dollar_root = dot_root, dollar_root
         if word == "end":
             advance(stack, word, body)
             continue
@@ -655,14 +726,14 @@ def template_facts(source: str, where: str) -> Facts:
                 facts.tpl_defines.add(define)
             elif event[0] == "site":
                 _, name, context = event
-                root = isinstance(context, Word) and (context.text == "$" or (context.text == "." and dot_root))
+                root = isinstance(context, Word) and ((context.text == "$" and dollar_root) or (context.text == "." and dot_root))
                 facts.sites.append((at, name, root, describe_term(context), define))
         if word in ("define", "block"):
             head = pipeline[0][0] if pipeline and pipeline[0] else None
             if word == "block":
                 # `block "n" ctx` defines `n` AND calls it with `ctx` at once.
                 context = pipeline[0][1] if len(pipeline[0]) > 1 else None
-                root = isinstance(context, Word) and (context.text == "$" or (context.text == "." and dot_root))
+                root = isinstance(context, Word) and ((context.text == "$" and dollar_root) or (context.text == "." and dot_root))
                 facts.sites.append((at, head.text if isinstance(head, Text) else None, root, describe_term(context), define))
             advance(stack, word, body, head.text if isinstance(head, Text) else None)
         else:
