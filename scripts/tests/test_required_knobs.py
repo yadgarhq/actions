@@ -78,7 +78,7 @@ def test_every_plan_row_is_accounted_for():
         "agent-prompt": 47, "agent-prompt-db": 68, "block": 47, "block-db": 70, "platform": 163, "chart": 47, "seeder": 25,
     }
     required = sum(1 for _, _, klass in rows if klass.startswith("R-"))
-    assert required == 325
+    assert required == 324
 
 
 def test_the_parent_section_is_keyed_by_its_chart_name():
@@ -241,9 +241,8 @@ def test_the_unlisted_gateway_and_chart_leaves_of_1324_are_classified():
     # yaadgaar 1324: each of these leaves had no row, so the gate counted it REQUIRED.
     charts = required_knobs.knobs(FIXTURE.read_text(encoding="utf-8"))
     gateway = charts["gateway"]
-    assert "cors.allowHttpOrigins" in gateway["required"]  # R-a
     for key in (
-        "cors.enabled", "memory.port", "memory.requestTimeoutSeconds", "memory.tls.caSecretKey", "memory.tls.domain",
+        "cors.enabled", "cors.allowHttpOrigins", "memory.port", "memory.requestTimeoutSeconds", "memory.tls.caSecretKey", "memory.tls.domain",
         "wiki.requestTimeoutSeconds", "wiki.tls.caSecretKey", "wiki.tls.domain", "queue.noticeBreakerFailures",
         "queue.noticeBreakerSeconds", "queue.noticeTimeoutMilliseconds", "queue.tls.caSecretKey", "queue.tls.domain",
     ):

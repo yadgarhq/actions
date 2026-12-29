@@ -2,8 +2,8 @@
   "source": {
     "repository": "yadgarhq/docs",
     "path": "plans/adr-0705-knob-classification.md",
-    "commit": "6d67ce95563bbff4365ad5b345aa15bc609f565a",
-    "sha256": "dcea6790bc7ba4d9b4c57a3c89d2aa5051ad7ae1a08ab9bbbb18a0e60fdd7334"
+    "commit": "0e0a40b7ecdd25d6b561e70b6b91ee81162bdcfb",
+    "sha256": "e037f6dbb274c7981279bd7847ad8705c6b4578394af46c462de417b8575ad1f"
   },
   "charts": {
     "agent-prompt": {
@@ -410,7 +410,6 @@
         "block.host",
         "block.tls.caSecret",
         "block.tls.enabled",
-        "cors.allowHttpOrigins",
         "cors.allowedOrigins",
         "gateway.hostname",
         "iam.host",
@@ -466,6 +465,7 @@
         "clientCertificate.certSecretKey",
         "clientCertificate.keySecretKey",
         "clientCertificate.secret",
+        "cors.allowHttpOrigins",
         "cors.enabled",
         "credentialCache.ttlSeconds",
         "credentialLimits.attributed",

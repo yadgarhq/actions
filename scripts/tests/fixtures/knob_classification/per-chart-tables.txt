@@ -1,7 +1,7 @@
 source-repository: yadgarhq/docs
 source-path: plans/adr-0705-knob-classification.md
-source-commit: 6d67ce95563bbff4365ad5b345aa15bc609f565a
-source-sha256: dcea6790bc7ba4d9b4c57a3c89d2aa5051ad7ae1a08ab9bbbb18a0e60fdd7334
+source-commit: 0e0a40b7ecdd25d6b561e70b6b91ee81162bdcfb
+source-sha256: e037f6dbb274c7981279bd7847ad8705c6b4578394af46c462de417b8575ad1f
 source-lines: 85-1454
 
 ## Per-chart tables
@@ -108,7 +108,7 @@ source-lines: 85-1454
 | `sourceAddress.trustedProxyCidrs`        | R-a        | which peers may be the proxies `trustedProxyHops` counts (ADR-0520, audit AU1); a too-wide range lets an in-cluster caller forge the attributed address; declared with `trustedProxyHops` or not at all (deployment.yaml:909, render-checks.yaml:245) | default `[]`                                                         |
 | `cors.allowedOrigins`                    | R-a        | browser origin allow-list; binary refuses boot when var absent (ADR-0569) so chart renders "" unconditionally (deployment.yaml:675) (deployment.yaml:675)                                                                                             | default `""`                                                         |
 | `cors.enabled`                           | OK (HARD)  | off switch for every browser origin; false renders an empty origin list and wins over allowedOrigins (ADR-1157; _origins.tpl:41); as iam `enrolment.enabled`                                                                                          | default `true`                                                       |
-| `cors.allowHttpOrigins`                  | R-a        | dev switch: true admits http:// origins any network attacker can serve; rendered unconditionally (ADR-0569; deployment.yaml:969); alternative OK (HARD), yaadgaar #583, ADR-1804                                                                      | default `false`                                                      |
+| `cors.allowHttpOrigins`                  | OK (HARD)  | default false is the safe value; dev-only switch, true admits http:// origins; `_origins.tpl` refuses a non-bool value; as `trustUnauthenticatedHeaders` (ADR-0569; deployment.yaml:969; ADR-1804, closes yaadgaar #583)                              | default `false`                                                      |
 | `credentialLimits.attributed`            | OK (HARD)  | bucket sizing for /auth/login, /auth/enrol, admin (deployment.yaml:680)                                                                                                                                                                               | default `"0.2:10"`                                                   |
 | `credentialLimits.unattributed`          | OK (HARD)  | bucket sizing for /auth/login, /auth/enrol, admin (deployment.yaml:682)                                                                                                                                                                               | default `"10:100"`                                                   |
 | `adminLimits.attributed`                 | OK (HARD)  | bucket sizing for /auth/login, /auth/enrol, admin (deployment.yaml:695)                                                                                                                                                                               | default `"0.05:6"`                                                   |
