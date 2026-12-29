@@ -1570,6 +1570,14 @@ def test_an_include_of_a_reassigned_dollar_is_not_the_root(tmp_path):
     assert result.returncode == 1 and "UNRESOLVED_REQUIRED" in result.stdout and "`$`" in result.stdout, result.stdout
 
 
+def test_a_block_of_a_reassigned_dollar_is_not_the_root(tmp_path):
+    # `block "x" $` defines "x" and calls it with `$` at once; helm 4.3.3 renders
+    # the assigned value there, not the root.
+    chart(tmp_path, "b: 1\n", templates={"_h.tpl": X_HELPER, "t.yaml": '{{ $ = .Values.v }}{{ block "x" $ }}{{ end }}\n'})
+    result = run(tmp_path)
+    assert result.returncode == 1 and "UNRESOLVED_REQUIRED" in result.stdout and "`$`" in result.stdout, result.stdout
+
+
 def test_a_define_that_reassigns_dollar_and_hands_it_on_is_judged(tmp_path):
     d = '{{- define "d" -}}{{ $ = .sub }}{{ include "x" $ }}{{- end -}}\n'
     chart(tmp_path, "b: 1\n", templates={"_h.tpl": X_HELPER + d, "t.yaml": '{{ include "d" . }}\n'})
