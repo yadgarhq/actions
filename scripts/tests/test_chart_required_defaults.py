@@ -1372,3 +1372,103 @@ def test_an_unreadable_escape_reddens_the_chart_as_unresolved(tmp_path, form):
     chart(tmp_path, "x:\n  ab: 5\n", templates={"t.yaml": '{{ required "m" ' + form.replace("{key}", "a\\x62") + " }}\n"})
     result = run(tmp_path)
     assert result.returncode == 1 and "UNRESOLVED_REQUIRED" in result.stdout, result.stdout
+
+
+# ---------------- `.Values` under a `.` that `range` or `with` rebound (yaadgaar 1332)
+#
+# Inside a `range` or `with` body `.` is the element, so `.Values.P` is a field
+# lookup on the element (helm 4.3.3: it reads the element's `Values` key, or fails),
+# never the chart root. Every such read is UNRESOLVED_REQUIRED. `$.Values` stays the
+# root. A plain `else` of `range` or `with` runs with the outer `.`, and so does the
+# condition of an `else with`. A variable is resolved under the `.` of the place it
+# is assigned, not the place it is used.
+
+REBOUND_REFUSED = [
+    '{{ range .Values.w }}{{ required "m" .Values.P.a }}{{ end }}',
+    '{{ range $i, $e := .Values.w }}{{ required "m" .Values.P.a }}{{ end }}',
+    '{{ with .Values.w }}{{ required "m" .Values.P.a }}{{ end }}',
+    '{{ with $x := .Values.w }}{{ required "m" .Values.P.a }}{{ end }}',
+    '{{ range .Values.w }}{{ .Values.P.a | required "m" }}{{ end }}',
+    '{{ range .Values.w }}{{ required "m" (index .Values "P" "a") }}{{ end }}',
+    '{{ range .Values.w }}{{ required "m" (get .Values.P "a") }}{{ end }}',
+    '{{ range .Values.w }}{{ required "m" (dig "a" nil .Values.P) }}{{ end }}',
+    '{{ range .Values.w }}{{ required "m" (dig "a" nil (.Values.P | default dict)) }}{{ end }}',
+    '{{ range .Values.w }}{{ required "m" (.Values.P | default dict).a }}{{ end }}',
+    '{{ with .Values.w }}{{ required "m" (dig "a" nil (ternary .Values.P dict (kindIs "map" .Values.P))) }}{{ end }}',
+    # the ternary guard: one root `$.Values.P`, one rebound `.Values.P`
+    '{{ range .Values.w }}{{ required "m" (dig "a" nil (ternary $.Values.P dict (kindIs "map" .Values.P))) }}{{ end }}',
+    '{{ range .Values.w }}{{ required "m" (dig "a" nil (ternary .Values.P dict (kindIs "map" $.Values.P))) }}{{ end }}',
+    # nested blocks: an `if` inside, a `with` inside, a plain `else` of an inner block
+    '{{ range .Values.w }}{{ if .x }}{{ required "m" .Values.P.a }}{{ end }}{{ end }}',
+    '{{ with .Values.v }}{{ range .x }}{{ required "m" .Values.P.a }}{{ end }}{{ end }}',
+    '{{ range .Values.w }}{{ with .x }}{{ else }}{{ required "m" .Values.P.a }}{{ end }}{{ end }}',
+    '{{ range .Values.w }}{{ with .x }}x{{ else with required "m" .Values.P.a }}{{ end }}{{ end }}',
+    # the body of an `else with`
+    '{{ if .Values.q }}{{ else with .Values.w }}{{ required "m" .Values.P.a }}{{ end }}',
+    '{{ with .Values.q }}{{ else with .Values.w }}{{ required "m" .Values.P.a }}{{ end }}',
+    # a variable assigned while `.` is rebound
+    '{{ range .Values.w }}{{ $v := .Values.P }}{{ required "m" $v.a }}{{ end }}',
+    '{{ range .Values.w }}{{ $v := .Values.P }}{{ required "m" (get $v "a") }}{{ end }}',
+    # inside a define, a `with` rebinds the define's argument too
+    '{{ define "d" }}{{ with .x }}{{ required "m" .Values.P.a }}{{ end }}{{ end }}',
+    # a `tpl` of a rebound values string
+    '{{ range .Values.w }}{{ tpl .Values.t $ }}{{ end }}',
+]
+
+
+@pytest.mark.parametrize("source", REBOUND_REFUSED)
+def test_values_under_a_rebound_dot_is_unresolved(source):
+    found, refused = paths(source)
+    assert found == [] and len(refused) == 1, (found, refused)
+
+
+REBOUND_RESOLVED = [
+    ('{{ range .Values.w }}{{ required "m" $.Values.P.a }}{{ end }}', ["P.a"]),
+    ('{{ with .Values.w }}{{ required "m" $.Values.P.a }}{{ end }}', ["P.a"]),
+    ('{{ range .Values.w }}{{ with .x }}{{ required "m" $.Values.P.a }}{{ end }}{{ end }}', ["P.a"]),
+    ('{{ range .Values.w }}{{ required "m" (index $.Values "P" "a") }}{{ end }}', ["P.a"]),
+    ('{{ range .Values.w }}{{ required "m" (dig "a" nil ($.Values.P | default dict)) }}{{ end }}', ["P.a"]),
+    ('{{ range .Values.w }}{{ required "m" ($.Values.P | default dict).a }}{{ end }}', ["P.a"]),
+    ('{{ range .Values.w }}{{ required "m" (dig "a" nil (ternary $.Values.P dict (kindIs "map" $.Values.P))) }}{{ end }}', ["P.a"]),
+    # the opener's own pipeline is read under the outer `.`
+    ('{{ range (required "m" .Values.w) }}{{ end }}', ["w"]),
+    ('{{ with required "m" .Values.w }}{{ end }}', ["w"]),
+    # a plain `else` of `range` or `with` runs with the outer `.`
+    ('{{ range .Values.w }}x{{ else }}{{ required "m" .Values.P.a }}{{ end }}', ["P.a"]),
+    ('{{ with .Values.w }}x{{ else }}{{ required "m" .Values.P.a }}{{ end }}', ["P.a"]),
+    ('{{ if .Values.q }}{{ else with .Values.w }}x{{ else }}{{ required "m" .Values.P.a }}{{ end }}', ["P.a"]),
+    # the condition of an `else with` is read under the outer `.`
+    ('{{ with .Values.q }}x{{ else with required "m" .Values.P.a }}{{ end }}', ["P.a"]),
+    # after the block ends, `.` is the root again
+    ('{{ range .Values.w }}{{ end }}{{ required "m" .Values.P.a }}', ["P.a"]),
+    # a variable assigned under the root `.` and used in a block
+    ('{{ $v := .Values.P }}{{ range .Values.w }}{{ required "m" $v.a }}{{ end }}', ["P.a"]),
+    ('{{ range .Values.w }}{{ $v := $.Values.P }}{{ required "m" $v.a }}{{ end }}', ["P.a"]),
+    # outside a rebound `.`, `$.Values.P` and `.Values.P` are one object
+    ('{{ required "m" (dig "a" nil (ternary $.Values.P dict (kindIs "map" .Values.P))) }}', ["P.a"]),
+]
+
+
+@pytest.mark.parametrize("source, expected", REBOUND_RESOLVED)
+def test_the_root_values_still_resolve_around_a_rebound_dot(source, expected):
+    assert paths(source) == (expected, [])
+
+
+def test_the_reported_repro_is_red_end_to_end(tmp_path):
+    # The task's repro: helm renders 5 from the element, the gate was green.
+    chart(tmp_path, "w:\n  - Values:\n      P:\n        a: 5\n", templates={"t.yaml": '{{ range .Values.w }}{{ required "m" .Values.P.a }}{{ end }}\n'})
+    result = run(tmp_path)
+    assert result.returncode == 1 and "UNRESOLVED_REQUIRED" in result.stdout and "t.yaml:1" in result.stdout, result.stdout
+
+
+def test_a_root_default_read_through_dollar_in_a_block_is_still_judged(tmp_path):
+    chart(tmp_path, "w: []\nP:\n  a: 7\n", templates={"t.yaml": '{{ range .Values.w }}{{ required "m" $.Values.P.a }}{{ end }}\n'})
+    result = run(tmp_path)
+    assert result.returncode == 1 and "NEW_DEFAULT" in result.stdout and "`P.a` (a)" in result.stdout, result.stdout
+
+
+@pytest.mark.parametrize("block", ["range", "with"])
+def test_an_include_in_a_plain_else_runs_under_the_root(tmp_path, block):
+    call = f'{{{{ {block} .Values.q }}}}x{{{{ else }}}}{{{{ include "x" . }}}}{{{{ end }}}}\n'
+    chart(tmp_path, "b: 1\n", templates={"_h.tpl": X_HELPER, "t.yaml": call})
+    assert run(tmp_path).returncode == 0
