@@ -1510,6 +1510,10 @@ DOLLAR_REFUSED = [
     '{{ range $ := .Values.w }}{{ required "m" $.Values.P.a }}{{ end }}',
     '{{ range $i, $ := .Values.w }}{{ required "m" $.Values.P.a }}{{ end }}',
     '{{ range $, $e := .Values.w }}{{ required "m" $.Values.P.a }}{{ end }}',
+    # the comma needs no space around it
+    '{{ range $i,$ := .Values.w }}{{ required "m" $.Values.P.a }}{{ end }}',
+    '{{ range $,$e := .Values.w }}{{ required "m" $.Values.P.a }}{{ end }}',
+    '{{ range $i ,$ := .Values.w }}{{ required "m" $.Values.P.a }}{{ end }}',
     '{{ if $ := .Values.v }}{{ required "m" $.Values.P.a }}{{ end }}',
     # `$ =` in a block reaches past its `end`, and back to an earlier read in a loop
     '{{ if .Values.q }}{{ $ = .Values.v }}{{ end }}{{ required "m" $.Values.P.a }}',

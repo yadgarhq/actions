@@ -439,15 +439,16 @@ def assigns_dollar(body: str) -> bool:
     """The action assigns `$` itself: `$ = x`, `$ := x`, `($ = x)`, or `$` in a `with`, `range` or `if` declaration.
 
     Read from the token stream, so a `$ =` inside a string literal is no assignment.
+    A comma is split off as its own word, since `range $i,$ :=` needs no space.
     An action the tokeniser refuses counts as one: fail closed.
     """
     try:
-        words = [token[1] for token in tokens(body) if token[0] == "word"]
+        words = [part for token in tokens(body) if token[0] == "word" for part in re.split(r"(,)", token[1]) if part]
     except Refusal:
         return True
     for index, word in enumerate(words):
         after = words[index + 1] if index + 1 < len(words) else ""
-        if re.match(r"^\$:?=", word) or word == "$," or (word == "$" and re.match(r"^(:?=|,)", after)):
+        if re.match(r"^\$:?=", word) or (word == "$" and re.match(r"^(:?=|,)", after)):
             return True
     return False
 
