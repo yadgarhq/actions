@@ -1503,6 +1503,88 @@ jobs:
             echo "::notice::kernel.apparmor_restrict_unprivileged_userns is absent on this runner; nothing to clear"
           fi
 
+      # RECALL P13 (yaadgaar 760, ADR-1659): "CI unit and contract tests for
+      # embed and rank use a tiny random-weight model of the same architecture,
+      # fetched by pinned URL and SHA-256 and cached." The consumers call this
+      # workflow with nothing but a `ref`, so the fetch lives here, driven by a
+      # manifest the consumer owns: `.github/test-models/manifest`, one file per
+      # line, `<ENV_VAR> <file> <sha256> <source>`. A source is a huggingface.co
+      # `resolve/<40-hex revision>/` URL, or `generate:<family>`, which runs the
+      # consumer's own `.github/test-models/generate.py <family> <dir>` (its
+      # weights when no licensed checkpoint exists, O-R7).
+      #
+      # NO MANIFEST, NO WORK. The step has no `if` because it runs in every Rust
+      # repository; its no-manifest branch is the opt-out, as `detect` is for
+      # the rest of this file (D62). EVERY LINE IS CHECKED BEFORE THE FIRST
+      # FETCH, and the variable name must match `*_TEST_MODEL_DIR[_SUFFIX]`:
+      # `$GITHUB_ENV` would otherwise let a manifest set `PATH` or `LD_PRELOAD`
+      # for the `cargo test` steps below. NOTHING IS EXPORTED until every file
+      # passes `sha256sum -c`, so a restored cache entry is checked too.
+      - name: restore the test models by digest (recall P13, ADR-1659)
+        if: hashFiles('.github/test-models/manifest') != ''
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/test-models
+          key: test-models-${{ hashFiles('.github/test-models/**') }}
+
+      - name: fetch and check the test models (recall P13, ADR-1659)
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          manifest=.github/test-models/manifest
+          if [ ! -f "$manifest" ]; then
+            echo "- no \`$manifest\`, so there is no test model to fetch → skipped" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          root="$RUNNER_TEMP/test-models"
+          var_re='^[A-Z][A-Z0-9]*_TEST_MODEL_DIR(_[A-Z0-9]+)?$'
+          seg='[A-Za-z0-9_][A-Za-z0-9_.-]*'
+          file_re="^$seg(/$seg)*\$"
+          url_re="^https://huggingface\.co/$seg/$seg/resolve/[0-9a-f]{40}/$seg(/$seg)*\$"
+          gen_re='^generate:[a-z0-9]+$'
+          lines=()
+          n=0
+          while read -r var file sum src extra || [ -n "${var:-}" ]; do
+            n=$((n + 1))
+            case "${var:-}" in '' | '#'*) continue ;; esac
+            bad() { echo "::error::$manifest line $n: bad $1: $var $file $sum ${src:-}"; exit 1; }
+            [ -n "${src:-}" ] && [ -z "${extra:-}" ] || bad field
+            [[ $var =~ $var_re ]] || bad variable
+            [[ $file =~ $file_re ]] || bad file
+            [[ $sum =~ ^[0-9a-f]{64}$ ]] || bad digest
+            [[ $src =~ $url_re || $src =~ $gen_re ]] || bad source
+            lines+=("$var $file $sum $src")
+          done < "$manifest"
+          if [ "${#lines[@]}" -eq 0 ]; then
+            echo "::error::$manifest names no file"
+            exit 1
+          fi
+          declare -A made=()
+          : > "$RUNNER_TEMP/test-models.sha256"
+          for l in "${lines[@]}"; do
+            read -r var file sum src <<< "$l"
+            dir="$root/$var"
+            mkdir -p "$(dirname "$dir/$file")"
+            echo "$sum  $dir/$file" >> "$RUNNER_TEMP/test-models.sha256"
+            if [ -f "$dir/$file" ] && echo "$sum  $dir/$file" | sha256sum -c --status; then
+              continue
+            fi
+            if [[ $src == generate:* ]]; then
+              if [ -z "${made[$var]:-}" ]; then
+                python3 -E -s .github/test-models/generate.py "${src#generate:}" "$dir"
+                made[$var]=1
+              fi
+            else
+              curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+                --retry 3 --max-time 120 -o "$dir/$file" "$src"
+            fi
+          done
+          sha256sum -c --strict "$RUNNER_TEMP/test-models.sha256"
+          printf '%s\n' "${lines[@]}" | awk '!seen[$1]++ {print $1}' | while read -r var; do
+            echo "$var=$root/$var" >> "$GITHUB_ENV"
+          done
+          echo "- test models: ${#lines[@]} files from \`$manifest\` passed \`sha256sum -c\`" >> "$GITHUB_STEP_SUMMARY"
+
       - name: cargo test --all-features, and an audit of what it executed
         run: |
           set -euo pipefail
