@@ -58,27 +58,27 @@ def test_the_shipped_list_is_generated_from_the_vendored_plan_rows():
 
 
 def test_every_plan_row_is_accounted_for():
-    # 1321 rows in twenty per-chart tables (tag P7 added `tag`, `tag-db`
+    # 1392 rows in twenty-one per-chart tables (tag P7 added `tag`, `tag-db`
     # and the gateway `tag.*` rows, then the 13 cache and Valkey rows of `tag`; memory P7 added the 62 rows
     # of `memory-db`, and memory M24 two more; background P3 and P12 added three `retention.*`
     # rows and the seven-row `heat` table; audit P5 added the 54-row `audit` and 69-row
     # `audit-db` tables, gateway `sourceAddress.trustedProxyCidrs` and two iam
     # `authEvents.*` rows; agent-prompt, block P6 added the `agent-prompt`, `agent-prompt-db`,
-    # `block` and `block-db` tables and 21 gateway rows, 9 more `chart` rows; yaadgaar 1324 added 14 gateway, 2 `memory-db` and 8 `chart` rows; yaadgaar 1273 added 53 `heat` rows and yaadgaar 1325 removed the gateway `projectValidation.mode` row). A row the parser cannot read
+    # `block` and `block-db` tables and 21 gateway rows, 9 more `chart` rows; yaadgaar 1324 added 14 gateway, 2 `memory-db` and 8 `chart` rows; yaadgaar 1273 added 53 `heat` rows and yaadgaar 1325 removed the gateway `projectValidation.mode` row; yaadgaar 1273 and 1048 step 7 added the 68-row `heat-db` table and three `chart` rows). A row the parser cannot read
     # is an error, never a dropped row.
     rows = required_knobs.rows(FIXTURE.read_text(encoding="utf-8"))
-    assert len(rows) == 1321
+    assert len(rows) == 1392
     by_section = {}
     for section, _, _ in rows:
         by_section[section] = by_section.get(section, 0) + 1
     assert by_section == {
         "gateway": 128, "iam": 69, "iam-db": 63, "task": 46, "task-db": 65,
         "project": 46, "project-db": 64, "tag": 60, "tag-db": 64, "memory-db": 66,
-        "heat": 60, "audit": 54, "audit-db": 69,
-        "agent-prompt": 47, "agent-prompt-db": 68, "block": 47, "block-db": 70, "platform": 163, "chart": 47, "seeder": 25,
+        "heat": 60, "heat-db": 68, "audit": 54, "audit-db": 69,
+        "agent-prompt": 47, "agent-prompt-db": 68, "block": 47, "block-db": 70, "platform": 163, "chart": 50, "seeder": 25,
     }
     required = sum(1 for _, _, klass in rows if klass.startswith("R-"))
-    assert required == 337
+    assert required == 356
 
 
 def test_the_parent_section_is_keyed_by_its_chart_name():
@@ -86,7 +86,7 @@ def test_the_parent_section_is_keyed_by_its_chart_name():
     charts = required_knobs.knobs(FIXTURE.read_text(encoding="utf-8"))
     assert set(charts) == {
         "gateway", "iam", "iam-db", "task", "task-db", "project", "project-db", "tag", "tag-db", "memory-db",
-        "heat", "audit", "audit-db", "agent-prompt", "agent-prompt-db", "block", "block-db", "platform", "yadgar", "seeder",
+        "heat", "heat-db", "audit", "audit-db", "agent-prompt", "agent-prompt-db", "block", "block-db", "platform", "yadgar", "seeder",
     }
     assert "global.hostname" in charts["yadgar"]["required"]
 
@@ -289,3 +289,24 @@ def test_the_iam_credential_lifetime_is_default_ok_as_adr_0972_rules_it():
     iam = required_knobs.knobs(FIXTURE.read_text(encoding="utf-8"))["iam"]
     assert "credential.lifetimeSeconds" in iam["default_ok"]
     assert "credential.lifetimeSeconds" not in iam["required"]
+
+
+def test_every_heat_db_leaf_and_the_parent_heat_leaves_are_classified():
+    # yaadgaar 1273 and 1048 step 7: the heat-db chart copies agent-prompt-db leaf for leaf, so its 68 rows
+    # copy that table's classes. The parent states three heat leaves: `heat.decay.factor` follows the
+    # module chart (R-b, ADR-1842), and the two heat-db toggles follow the other -db rows.
+    charts = required_knobs.knobs(FIXTURE.read_text(encoding="utf-8"))
+    heat_db, twin = charts["heat-db"], charts["agent-prompt-db"]
+    assert len(heat_db["required"]) + len(heat_db["default_ok"]) == 68
+    assert heat_db["required"] == twin["required"]
+    assert heat_db["default_ok"] == twin["default_ok"]
+    assert len(heat_db["required"]) == 18
+    for key in ("tls.enabled", "tls.clientAuth", "tls.clientCaSecret", "database.sslMode", "networkPolicy.clients"):
+        assert key in heat_db["required"], key
+    for key in ("database.createAppAccount", "database.appUser", "tls.certSecret", "image.digest", "server.limits.maxHeaderListBytes"):
+        assert key in heat_db["default_ok"], key
+    parent = charts["yadgar"]
+    assert "heat.decay.factor" in parent["required"]
+    assert "decay.factor" in charts["heat"]["required"]
+    for key in ("heat-db.autoscaling.enabled", "heat-db.database.create"):
+        assert key in parent["default_ok"], key
