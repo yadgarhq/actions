@@ -95,7 +95,19 @@ counts only as the function a command calls, so `(list "off" "required")` and
     required "m" $.Values.a.b           .Values.a.b | required "m"
     required "m" $v.b                   required "m" (get $v "b")
 
-where `$v` is assigned exactly once in the file, to a plain values path. Any
+where `$v` is assigned exactly once in the file, to a plain values path. Also
+resolved (yaadgaar 1303), each to its key path and judged as arm (a):
+
+    required "m" (.Values.a | default dict).b.c       -> a.b.c
+    required "m" (dig "k1" "k2" nil .Values.x)        -> x.k1.k2
+    required "m" (dig "k" "" (.Values.x | default dict))   -> x.k
+    required "m" (dig "k" nil (ternary .Values.x dict (kindIs "map" .Values.x)))   -> x.k
+
+A `dig` has literal string keys, a `nil` or `""` fallback (anything else means
+`required` never fires), and as its map exactly `.Values.P`, `(.Values.P | default
+dict)` or that guarded `ternary` over one P. A field chain is read only on
+`(.Values.P | default dict)`. A variable, a computed key, a longer pipeline, a bare
+`.Values` or any other map stays UNRESOLVED_REQUIRED. Any
 other operand is UNRESOLVED_REQUIRED, naming the file, the line and the form: a
 key the gate cannot name is a key it cannot judge, so it is red, not skipped. Also
 UNRESOLVED_REQUIRED: a `tpl` whose template string, a literal or a values string,
@@ -182,6 +194,7 @@ BASELINE_LINE = re.compile(
 )
 DOTTED_KEY = re.compile(r"^[A-Za-z0-9_\-]+(\.[A-Za-z0-9_\-]+)*$")
 SEGMENT = re.compile(r"^[A-Za-z0-9_\-]+$")
+SEGMENT_CHAIN = re.compile(r"^[A-Za-z0-9_\-]+(\.[A-Za-z0-9_\-]+)*$")
 # Any mention of the id outside a whole-line `#` comment: a block `- id:`, a flow
 # `{id: ...}` and a JSON config all count (yaadgaar 574). Over-matching only judges
 # growth where it need not, which is red, never green.
@@ -266,6 +279,14 @@ class Group:
     pipeline: list
 
 
+@dataclass
+class Field:
+    """`(pipeline).a.b`: a field chain written directly after a group's `)`."""
+
+    group: Group
+    names: list
+
+
 def tokens(expression: str) -> list:
     """Split an action body into string literals, parentheses, pipes and words."""
     found, index = [], 0
@@ -284,6 +305,12 @@ def tokens(expression: str) -> list:
         elif character in "()|":
             found.append((character, character))
             index += 1
+            if character == ")" and expression[index : index + 1] == ".":
+                end = index
+                while end < len(expression) and not expression[end].isspace() and expression[end] not in "()|\"'`":
+                    end += 1
+                found.append(("field", expression[index:end]))
+                index = end
         else:
             end = index
             while end < len(expression) and not expression[end].isspace() and expression[end] not in "()|\"'`":
@@ -317,6 +344,13 @@ def parse_pipeline(stream: list, position: int):
             if position >= len(stream) or stream[position][0] != ")":
                 raise Refusal("an unclosed `(`")
             command.append(Group(inner))
+            position += 1
+        elif kind == "field":
+            # Only the tokeniser emits this, straight after a `)`.
+            names = value[1:].split(".")
+            if not all(SEGMENT.match(name) for name in names):
+                raise Refusal(f"a field chain `{value}` this gate cannot read")
+            command[-1] = Field(command[-1], names)
             position += 1
         elif kind == "text":
             command.append(Text(value, stream[position][2]))
@@ -397,7 +431,73 @@ class Resolver:
             raise Refusal(f"`{text}` is relative to `.`, which this gate does not track")
         raise Refusal(f"`{text}` is not a values path")
 
+    @staticmethod
+    def values_word(term) -> str:
+        """`.Values.P` or `$.Values.P`, never a variable, never the bare `.Values`: its dotted P."""
+        if isinstance(term, Word):
+            for root in (".Values.", "$.Values."):
+                if term.text.startswith(root) and SEGMENT_CHAIN.match(term.text[len(root) :]):
+                    return term.text[len(root) :]
+        raise Refusal("not `.Values.<path>`")
+
+    @classmethod
+    def defaulted_map(cls, term) -> list:
+        """The values path of `.Values.P` or `(.Values.P | default dict)`; anything else is refused."""
+        if isinstance(term, Word):
+            return cls.values_word(term).split(".")
+        if (
+            isinstance(term, Group)
+            and len(term.pipeline) == 2
+            and len(term.pipeline[0]) == 1
+            and len(term.pipeline[1]) == 2
+            and isinstance(term.pipeline[1][0], Word)
+            and term.pipeline[1][0].text == "default"
+            and isinstance(term.pipeline[1][1], Word)
+            and term.pipeline[1][1].text == "dict"
+        ):
+            return cls.values_word(term.pipeline[0][0]).split(".")
+        raise Refusal("not `.Values.<path>` or `(.Values.<path> | default dict)`")
+
+    @classmethod
+    def dig_map(cls, term) -> list:
+        """The map a `dig` reads: `.Values.P`, `(.Values.P | default dict)` or the guarded `ternary` over P."""
+        if isinstance(term, Group) and len(term.pipeline) == 1 and term.pipeline[0] and isinstance(term.pipeline[0][0], Word) and term.pipeline[0][0].text == "ternary":
+            command = term.pipeline[0]
+            # (ternary .Values.P dict (kindIs "map" .Values.P)): P itself when it is a map, else an empty map.
+            if (
+                len(command) == 4
+                and isinstance(command[2], Word)
+                and command[2].text == "dict"
+                and isinstance(command[3], Group)
+                and len(command[3].pipeline) == 1
+                and len(command[3].pipeline[0]) == 3
+                and isinstance(command[3].pipeline[0][0], Word)
+                and command[3].pipeline[0][0].text == "kindIs"
+                and isinstance(command[3].pipeline[0][1], Text)
+                and command[3].pipeline[0][1].text == "map"
+            ):
+                path = cls.values_word(command[1])
+                if cls.values_word(command[3].pipeline[0][2]) == path:
+                    return path.split(".")
+            raise Refusal("a `ternary` that is not `(ternary .Values.P dict (kindIs \"map\" .Values.P))`")
+        return cls.defaulted_map(term)
+
+    def dig(self, command: list) -> list:
+        """`dig "k1" "k2" <nil or ""> <map>`: the map's path, then the keys."""
+        arguments = command[1:]
+        if len(arguments) < 3:
+            raise Refusal(f"`dig` with {len(arguments)} argument{'s' if len(arguments) != 1 else ''}")
+        keys, fallback, source = arguments[:-2], arguments[-2], arguments[-1]
+        if not all(isinstance(key, Text) for key in keys):
+            raise Refusal("a `dig` key that is not a string literal")
+        # `required` refuses nil and "" only: any other fallback means it never fires.
+        if not ((isinstance(fallback, Word) and fallback.text == "nil") or (isinstance(fallback, Text) and fallback.text == "")):
+            raise Refusal('a `dig` fallback that is not `nil` or `""`')
+        return self.dig_map(source) + [key.text for key in keys]
+
     def term(self, term, depth: int) -> list:
+        if isinstance(term, Field):
+            return self.defaulted_map(term.group) + term.names
         if isinstance(term, Word):
             return self.word(term.text, depth)
         if isinstance(term, Group):
@@ -412,6 +512,8 @@ class Resolver:
         if len(command) == 1:
             return self.term(command[0], depth)
         head = command[0]
+        if isinstance(head, Word) and head.text == "dig":
+            return self.dig(command)
         if isinstance(head, Word) and head.text in ("index", "get"):
             if head.text == "get" and len(command) != 3:
                 raise Refusal("`get` takes a map and one key")
@@ -678,6 +780,8 @@ def calls(pipeline: list, resolver: Resolver):
         for position, term in enumerate(command):
             if isinstance(term, Group):
                 yield from calls(term.pipeline, resolver)
+            elif isinstance(term, Field):
+                yield from calls(term.group.pipeline, resolver)
             elif isinstance(term, Word) and term.text == "required" and position != 0:
                 yield "refused", "`required` not at the head of a command"
         if not command or not isinstance(command[0], Word):
