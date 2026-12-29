@@ -2,8 +2,8 @@
   "source": {
     "repository": "yadgarhq/docs",
     "path": "plans/adr-0705-knob-classification.md",
-    "commit": "989d280e3d244c00ad66d4a8c6d4ea24381fad8a",
-    "sha256": "37195a56fa403fd725f90cc9fe67a7c49730759592bf06b0e824da1c6bf57936"
+    "commit": "e6c271fe52467d16740a2436153d7c1c671b04e2",
+    "sha256": "a79de05a392bf71faad4750dc35a73d5401d799856b91f18ea91f52b5fcfc54f"
   },
   "charts": {
     "agent-prompt": {
