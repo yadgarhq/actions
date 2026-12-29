@@ -2,8 +2,8 @@
   "source": {
     "repository": "yadgarhq/docs",
     "path": "plans/adr-0705-knob-classification.md",
-    "commit": "4ce53fd9699a9741ed1d6573684dcaa2ad318f28",
-    "sha256": "0288b5b4db37827b727c78aad1937beb90dd9c14b0d2086d9a84c70aa0ef4e9b"
+    "commit": "d4ce225f22c6f3276f390e84e0fbc4a05387228a",
+    "sha256": "d080ec798599868959a3ac05cca8a6433e7e4463f6ac11ca997df548108e1398"
   },
   "charts": {
     "agent-prompt": {
@@ -601,7 +601,6 @@
       "required": [
         "adminFromTeam",
         "autoscaling.prometheusAddress",
-        "credential.lifetimeSeconds",
         "enrolment.caSecret",
         "enrolment.gateway",
         "iamDb.host",
@@ -628,6 +627,7 @@
         "autoscaling.maxReplicas",
         "autoscaling.minReplicas",
         "autoscaling.threshold",
+        "credential.lifetimeSeconds",
         "enrolment.caSecretKey",
         "enrolment.enabled",
         "iamDb.port",

@@ -78,7 +78,7 @@ def test_every_plan_row_is_accounted_for():
         "agent-prompt": 47, "agent-prompt-db": 68, "block": 47, "block-db": 70, "platform": 163, "chart": 47, "seeder": 25,
     }
     required = sum(1 for _, _, klass in rows if klass.startswith("R-"))
-    assert required == 338
+    assert required == 337
 
 
 def test_the_parent_section_is_keyed_by_its_chart_name():
@@ -281,3 +281,11 @@ def test_the_removed_gateway_key_and_every_heat_leaf_of_1325_and_1273_are_classi
         "clientCertificate.create", "clientCertificate.issuerRef.name", "topologySpread.whenUnsatisfiable",
     ):
         assert key in heat["default_ok"], key
+
+
+def test_the_iam_credential_lifetime_is_default_ok_as_adr_0972_rules_it():
+    # yaadgaar 1331, ADR-1878: ADR-0972 rules the chart default 7776000, so iam `credential.lifetimeSeconds`
+    # is OK (HARD), not R-a (HARD), and the gate no longer counts its default as a violation.
+    iam = required_knobs.knobs(FIXTURE.read_text(encoding="utf-8"))["iam"]
+    assert "credential.lifetimeSeconds" in iam["default_ok"]
+    assert "credential.lifetimeSeconds" not in iam["required"]
