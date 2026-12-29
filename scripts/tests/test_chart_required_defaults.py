@@ -165,7 +165,7 @@ def test_no_call_to_required_finds_nothing(source):
         ('{{ with .Values.a }}{{ required "m" .b }}{{ end }}', "relative"),
         ('{{- $t := .Values.a }}{{- $t = .Values.b }}{{ required "m" $t.c }}', "assigned 2 times"),
         ('{{- $l := .Values.a | default dict }}{{ required "m" $l.c }}', "not bound"),
-        ('{{ required "m" (dig "a" "" .Values.b) }}', "dig"),
+        ('{{ required "m" (dig $k "" .Values.b) }}', "dig"),
         ('{{ required $message $node }}', "not bound"),
         ('{{ required "only a message" }}', "1 argument"),
         ('{{ required "m" .Values }}', "the whole values tree"),
@@ -1198,3 +1198,177 @@ def test_an_empty_baseline_file_in_the_base_still_judges_growth(tmp_path):
     commit(tmp_path, "head")
     result = run(tmp_path, "--base", base)
     assert result.returncode == 1 and "BASELINE_GREW" in result.stdout, result.stdout
+
+
+# ----------------------- `| default dict` and `dig` operands (yaadgaar 1303)
+#
+# Resolved forms, each to its key path. Every other shape of the same family stays
+# UNRESOLVED_REQUIRED (fail closed): a key the gate cannot name with certainty is a
+# key it cannot judge.
+
+DIG_RESOLVED = [
+    # (.Values.P | default dict).k1.k2: a field chain on a defaulted map.
+    ('{{ required "m" (.Values.retention | default dict).days | int64 | quote }}', ["retention.days"]),
+    ('{{ required "m" ($.Values.retention | default dict).days }}', ["retention.days"]),
+    ('{{ required "m" (.Values.a.b | default dict).c.d }}', ["a.b.c.d"]),
+    # dig "k1" ... <nil or ""> <map>: the map is .Values.P or (.Values.P | default dict).
+    ('{{ required "m" (dig "factor" nil (.Values.decay | default dict)) | toString | quote }}', ["decay.factor"]),
+    ('{{ required "m" (dig "a" "b" nil (.Values.x | default dict)) }}', ["x.a.b"]),
+    ('{{ required "m" (dig "a" "b" "" (.Values.x | default dict)) }}', ["x.a.b"]),
+    ('{{ required "m" (dig "k1" "k2" nil .Values.x) }}', ["x.k1.k2"]),
+    ('{{ required "m" (dig "k1" "k2" "" $.Values.x.y) }}', ["x.y.k1.k2"]),
+    ('{{ dig "a" nil .Values.x | required "m" }}', ["x.a"]),
+    ('{{ required "m" (dig "a" nil (ternary .Values.p dict (kindIs "map" .Values.p))) }}', ["p.a"]),
+    # a `required` nested inside a field chain's group is still seen.
+    ('{{ (required "m" .Values.a).b }}', ["a"]),
+]
+
+
+@pytest.mark.parametrize("source, expected", DIG_RESOLVED)
+def test_a_default_dict_or_dig_operand_resolves_to_its_key_path(source, expected):
+    assert paths(source) == (expected, [])
+
+
+DIG_REFUSED = [
+    # a dig key that is not a string literal
+    '{{ required "m" (dig $k nil .Values.x) }}',
+    '{{ required "m" (dig .Values.k nil .Values.x) }}',
+    '{{ required "m" (dig (printf "a") nil .Values.x) }}',
+    '{{ required "m" (dig "a" .Values.k nil .Values.x) }}',
+    # a variable as the map
+    '{{- $v := .Values.x }}{{ required "m" (dig "a" nil $v) }}',
+    '{{- $v := .Values.x }}{{ required "m" (dig "a" nil ($v | default dict)) }}',
+    '{{- $v := .Values.x }}{{ required "m" ($v | default dict).a }}',
+    # a map that is neither .Values.P nor (.Values.P | default dict)
+    '{{ required "m" (dig "a" nil .Values) }}',
+    '{{ required "m" (dig "a" nil .x) }}',
+    '{{ required "m" (dig "a" nil (index .Values "x")) }}',
+    '{{ required "m" (dig "a" nil (.Values.x | default (dict "a" 1))) }}',
+    '{{ required "m" (dig "a" nil (.Values.x | default list)) }}',
+    '{{ required "m" (dig "a" nil (.Values.x | default "")) }}',
+    '{{ required "m" (dig "a" nil (.Values.x | default dict | default dict)) }}',
+    '{{ required "m" (dig "a" nil (.Values.x | quote | default dict)) }}',
+    '{{ required "m" (dig "a" nil (default dict .Values.x)) }}',
+    '{{ required "m" (dig "a" nil (.Values.x | default dict "extra")) }}',
+    '{{ required "m" (dig "a" nil (dig "b" nil .Values.x)) }}',
+    # ternary: P must match in both places, the fallback must be dict, the test must be kindIs "map"
+    '{{ required "m" (dig "a" nil (ternary .Values.p dict (kindIs "map" .Values.q))) }}',
+    '{{ required "m" (dig "a" nil (ternary .Values.p list (kindIs "map" .Values.p))) }}',
+    '{{ required "m" (dig "a" nil (ternary .Values.p dict (kindIs "slice" .Values.p))) }}',
+    '{{ required "m" (dig "a" nil (ternary .Values.p dict (kindIs "map" .Values.p) "x")) }}',
+    '{{ required "m" (dig "a" nil (ternary .Values.p dict true)) }}',
+    # a default that would make `required` never fire, or that is not literal
+    '{{ required "m" (dig "a" 5 .Values.x) }}',
+    '{{ required "m" (dig "a" "x" .Values.x) }}',
+    '{{ required "m" (dig "a" $d .Values.x) }}',
+    '{{ required "m" (dig "a" .Values.d .Values.x) }}',
+    # the wrong number of arguments
+    '{{ required "m" (dig "a" .Values.x) }}',
+    '{{ required "m" (dig nil .Values.x) }}',
+    '{{ required "m" (dig .Values.x) }}',
+    '{{ required "m" (dig) }}',
+    # nested pipes, a pipe into dig
+    '{{ required "m" (.Values.x | dig "a" nil) }}',
+    '{{ required "m" (dig "a" nil .Values.x | quote) }}',
+    # a field chain that is not on (.Values.P | default dict)
+    '{{ required "m" (.Values.x).days }}',
+    '{{ required "m" (.Values.x | default dict) .days }}',
+    '{{ required "m" (.Values.x | default list).days }}',
+    '{{ required "m" (.Values.x | default dict | quote).days }}',
+    '{{ required "m" (index .Values "x").days }}',
+    '{{ required "m" (dig "a" nil .Values.x).days }}',
+    '{{ required "m" ((.Values.x | default dict).a | default dict).b }}',
+]
+
+
+@pytest.mark.parametrize("source", DIG_REFUSED)
+def test_an_operand_of_that_family_the_gate_cannot_resolve_stays_unresolved(source):
+    found, refused = paths(source)
+    assert found == [] and len(refused) == 1, (found, refused)
+
+
+def test_a_dig_key_that_is_not_a_plain_name_never_matches_the_list():
+    # `dig "b.c" ...` reads a key literally named `b.c`, like `index`: the joined
+    # path does not spell the key helm reads, so the REQUIRED list cannot exempt it.
+    facts = gate.template_facts('{{ required "m" (dig "b.c" nil .Values.a) }}', "t.yaml")
+    assert set(facts.found) == {"a.b.c"} and facts.unspelled == {"a.b.c"}
+    facts = gate.template_facts('{{ required "m" (dig "b" "c" nil .Values.a) }}', "t.yaml")
+    assert set(facts.found) == {"a.b.c"} and facts.unspelled == set()
+
+
+@pytest.mark.parametrize(
+    "operand",
+    [
+        '(.Values.retention | default dict).days',
+        '(dig "days" nil (.Values.retention | default dict))',
+        '(dig "days" "" .Values.retention)',
+        '(dig "days" nil (ternary .Values.retention dict (kindIs "map" .Values.retention)))',
+    ],
+)
+class TestResolvedOperandIsJudgedAsArmA:
+    def test_a_default_on_the_key_is_red(self, tmp_path, operand):
+        chart(tmp_path, "retention:\n  days: 90\n", templates={"t.yaml": '{{ required "m" ' + operand + " | int64 }}\n"})
+        result = run(tmp_path)
+        assert result.returncode == 1, result.stdout
+        assert "NEW_DEFAULT" in result.stdout and "retention.days" in result.stdout and "(a)" in result.stdout
+
+    @pytest.mark.parametrize("values", ["x: 1\n", "retention:\n  other: 1\n", "retention:\n  days:\n", "retention:\n  days: null\n"])
+    def test_an_absent_or_null_key_is_green(self, tmp_path, operand, values):
+        chart(tmp_path, values, templates={"t.yaml": '{{ required "m" ' + operand + " | int64 }}\n"})
+        result = run(tmp_path)
+        assert result.returncode == 0, result.stdout
+
+    def test_the_key_is_gated_so_it_lands_in_the_report(self, tmp_path, operand):
+        chart(tmp_path, "retention:\n  days: 90\n", templates={"t.yaml": '{{ required "m" ' + operand + " }}\n"})
+        result = run(tmp_path, "--report")
+        assert result.returncode == 0 and "retention.days\t(a)\t90" in result.stdout, result.stdout
+
+
+def test_an_unresolved_dig_still_reddens_the_chart_end_to_end(tmp_path):
+    chart(tmp_path, "x: {}\n", templates={"t.yaml": '{{ required "m" (dig $k nil .Values.x) }}\n'})
+    result = run(tmp_path)
+    assert result.returncode == 1 and "UNRESOLVED_REQUIRED" in result.stdout and "t.yaml:1" in result.stdout
+
+
+def test_a_dotted_field_after_a_group_outside_required_still_parses(tmp_path):
+    chart(tmp_path, "x: 1\n", templates={"t.yaml": '{{ (include "h" .).foo }}\n{{ (dict "a" 1).a }}\n'})
+    assert run(tmp_path).returncode == 0
+
+
+# ------------- escaped literal keys of `dig`, `index` and `get` (review of #253)
+#
+# A Go string literal `"a\u0062"` denotes the key `ab`: the path is built from the
+# denoted string, never from the raw text. An escape the gate cannot read refuses.
+
+ESCAPED_KEY_FORMS = [
+    '(dig "{key}" nil .Values.x)',
+    '(index .Values.x "{key}")',
+    '(get .Values.x "{key}")',
+]
+
+
+@pytest.mark.parametrize("form", ESCAPED_KEY_FORMS)
+def test_an_escape_in_a_key_the_gate_cannot_read_is_unresolved(form):
+    found, refused = paths('{{ required "m" ' + form.replace("{key}", "a\\x62") + " }}")
+    assert found == [] and len(refused) == 1 and "escape" in refused[0], (found, refused)
+
+
+@pytest.mark.parametrize("form", ESCAPED_KEY_FORMS)
+def test_a_readable_escape_in_a_key_resolves_to_the_real_key(form):
+    found, refused = paths('{{ required "m" ' + form.replace("{key}", "a\\u0062") + " }}")
+    assert (found, refused) == (["x.ab"], [])
+
+
+@pytest.mark.parametrize("form", ESCAPED_KEY_FORMS)
+def test_a_default_on_the_key_an_escape_names_is_red(tmp_path, form):
+    chart(tmp_path, "x:\n  ab: 5\n", templates={"t.yaml": '{{ required "m" ' + form.replace("{key}", "a\\u0062") + " }}\n"})
+    result = run(tmp_path)
+    assert result.returncode == 1, result.stdout
+    assert "NEW_DEFAULT" in result.stdout and "`x.ab` (a)" in result.stdout, result.stdout
+
+
+@pytest.mark.parametrize("form", ESCAPED_KEY_FORMS)
+def test_an_unreadable_escape_reddens_the_chart_as_unresolved(tmp_path, form):
+    chart(tmp_path, "x:\n  ab: 5\n", templates={"t.yaml": '{{ required "m" ' + form.replace("{key}", "a\\x62") + " }}\n"})
+    result = run(tmp_path)
+    assert result.returncode == 1 and "UNRESOLVED_REQUIRED" in result.stdout, result.stdout
