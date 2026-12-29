@@ -493,7 +493,7 @@ class Resolver:
         # `required` refuses nil and "" only: any other fallback means it never fires.
         if not ((isinstance(fallback, Word) and fallback.text == "nil") or (isinstance(fallback, Text) and fallback.text == "")):
             raise Refusal('a `dig` fallback that is not `nil` or `""`')
-        return self.dig_map(source) + [key.text for key in keys]
+        return self.dig_map(source) + [unescape(key) for key in keys]
 
     def term(self, term, depth: int) -> list:
         if isinstance(term, Field):
@@ -522,7 +522,7 @@ class Resolver:
             for argument in command[2:]:
                 if not isinstance(argument, Text):
                     raise Refusal(f"an `{head.text}` key that is not a string literal")
-                keys.append(argument.text)
+                keys.append(unescape(argument))
             return base + keys
         name = head.text if isinstance(head, Word) else "a group"
         raise Refusal(f"`({name} ...)` is not a form this gate resolves")

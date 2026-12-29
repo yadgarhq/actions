@@ -1333,3 +1333,42 @@ def test_an_unresolved_dig_still_reddens_the_chart_end_to_end(tmp_path):
 def test_a_dotted_field_after_a_group_outside_required_still_parses(tmp_path):
     chart(tmp_path, "x: 1\n", templates={"t.yaml": '{{ (include "h" .).foo }}\n{{ (dict "a" 1).a }}\n'})
     assert run(tmp_path).returncode == 0
+
+
+# ------------- escaped literal keys of `dig`, `index` and `get` (review of #253)
+#
+# A Go string literal `"a\u0062"` denotes the key `ab`: the path is built from the
+# denoted string, never from the raw text. An escape the gate cannot read refuses.
+
+ESCAPED_KEY_FORMS = [
+    '(dig "{key}" nil .Values.x)',
+    '(index .Values.x "{key}")',
+    '(get .Values.x "{key}")',
+]
+
+
+@pytest.mark.parametrize("form", ESCAPED_KEY_FORMS)
+def test_an_escape_in_a_key_the_gate_cannot_read_is_unresolved(form):
+    found, refused = paths('{{ required "m" ' + form.replace("{key}", "a\\x62") + " }}")
+    assert found == [] and len(refused) == 1 and "escape" in refused[0], (found, refused)
+
+
+@pytest.mark.parametrize("form", ESCAPED_KEY_FORMS)
+def test_a_readable_escape_in_a_key_resolves_to_the_real_key(form):
+    found, refused = paths('{{ required "m" ' + form.replace("{key}", "a\\u0062") + " }}")
+    assert (found, refused) == (["x.ab"], [])
+
+
+@pytest.mark.parametrize("form", ESCAPED_KEY_FORMS)
+def test_a_default_on_the_key_an_escape_names_is_red(tmp_path, form):
+    chart(tmp_path, "x:\n  ab: 5\n", templates={"t.yaml": '{{ required "m" ' + form.replace("{key}", "a\\u0062") + " }}\n"})
+    result = run(tmp_path)
+    assert result.returncode == 1, result.stdout
+    assert "NEW_DEFAULT" in result.stdout and "`x.ab` (a)" in result.stdout, result.stdout
+
+
+@pytest.mark.parametrize("form", ESCAPED_KEY_FORMS)
+def test_an_unreadable_escape_reddens_the_chart_as_unresolved(tmp_path, form):
+    chart(tmp_path, "x:\n  ab: 5\n", templates={"t.yaml": '{{ required "m" ' + form.replace("{key}", "a\\x62") + " }}\n"})
+    result = run(tmp_path)
+    assert result.returncode == 1 and "UNRESOLVED_REQUIRED" in result.stdout, result.stdout
