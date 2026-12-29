@@ -353,7 +353,10 @@ further workflow, so `ci-release` would never fire.
 
 Nothing is configured per repository. `Cargo.toml` means the cargo stages run,
 `buf.yaml` means buf, `chart/` means a chart is published, `Containerfile` means an
-image is.
+image is. `.github/test-models/manifest` means the `test` job fetches the
+pinned test models it names, checks each with `sha256sum -c`, caches them by
+the manifest's digest and exports each `*_TEST_MODEL_DIR*` variable to
+`cargo test` (recall P13, ADR-1659).
 
 The repositories are not uniform — most are Rust services, but `proto` has no
 cargo at all, `docs` is prose, `deploy` and `argocd` are manifests. A flag per
