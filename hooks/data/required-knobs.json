@@ -2,8 +2,8 @@
   "source": {
     "repository": "yadgarhq/docs",
     "path": "plans/adr-0705-knob-classification.md",
-    "commit": "d60a8053b76a9c49f822a7a60ba7de307d649566",
-    "sha256": "57ab288d5426db9e1200cade302e9e4b713ed85a4292a6fda0c265d7688870ed"
+    "commit": "ec035578feb001334a98ad8175dc41d661af18cb",
+    "sha256": "22a640ed46f74b72efaba858f0b258ec64f80ed1c6e9671ce24fb32896f831df"
   },
   "charts": {
     "adr": {
@@ -591,6 +591,9 @@
     "gateway": {
       "required": [
         "adminBootstrap.refusePreMintedUserId",
+        "adr.host",
+        "adr.tls.caSecret",
+        "adr.tls.enabled",
         "agentPrompt.host",
         "agentPrompt.tls.caSecret",
         "agentPrompt.tls.enabled",
@@ -638,6 +641,10 @@
         "adminBootstrap.tokenSecretKey",
         "adminLimits.attributed",
         "adminLimits.unattributed",
+        "adr.port",
+        "adr.requestTimeoutSeconds",
+        "adr.tls.caSecretKey",
+        "adr.tls.domain",
         "agentPrompt.port",
         "agentPrompt.requestTimeoutSeconds",
         "agentPrompt.tls.caSecretKey",
@@ -1013,6 +1020,16 @@
         "topologySpread.maxSkew",
         "topologySpread.topologyKey",
         "topologySpread.whenUnsatisfiable"
+      ]
+    },
+    "memory": {
+      "required": ["embed.host", "embed.tls.caSecret", "embed.tls.enabled"],
+      "default_ok": [
+        "embed.port",
+        "embed.requestTimeoutSeconds",
+        "embed.tls.caSecretKey",
+        "embed.tls.domain",
+        "embedding.intervalSeconds"
       ]
     },
     "memory-db": {
