@@ -58,27 +58,27 @@ def test_the_shipped_list_is_generated_from_the_vendored_plan_rows():
 
 
 def test_every_plan_row_is_accounted_for():
-    # 1716 rows in twenty-seven per-chart tables (tag P7 added `tag`, `tag-db`
+    # 1786 rows in twenty-seven per-chart tables (tag P7 added `tag`, `tag-db`
     # and the gateway `tag.*` rows, then the 13 cache and Valkey rows of `tag`; memory P7 added the 62 rows
     # of `memory-db`, and memory M24 two more; background P3 and P12 added three `retention.*`
     # rows and the seven-row `heat` table; audit P5 added the 54-row `audit` and 69-row
     # `audit-db` tables, gateway `sourceAddress.trustedProxyCidrs` and two iam
     # `authEvents.*` rows; agent-prompt, block P6 added the `agent-prompt`, `agent-prompt-db`,
-    # `block` and `block-db` tables and 21 gateway rows, 9 more `chart` rows; yaadgaar 1324 added 14 gateway, 2 `memory-db` and 8 `chart` rows; yaadgaar 1273 added 53 `heat` rows and yaadgaar 1325 removed the gateway `projectValidation.mode` row; yaadgaar 1273 and 1048 step 7 added the 68-row `heat-db` table and three `chart` rows; recall P6 added the 70-row `recall`, 56-row `rank` and 56-row `embed` tables and nine gateway `recall.*` rows; adr S3 (yaadgaar 1408) added the 70-row `adr-db` table; yaadgaar 1431 added the 47-row `adr` table; yaadgaar 1432 added the two `memory-db` `retention.*` rows; yaadgaar 1436 added seven gateway `adr.*` rows and yaadgaar 1434 the eight-row `memory` table). A row the parser cannot read
+    # `block` and `block-db` tables and 21 gateway rows, 9 more `chart` rows; yaadgaar 1324 added 14 gateway, 2 `memory-db` and 8 `chart` rows; yaadgaar 1273 added 53 `heat` rows and yaadgaar 1325 removed the gateway `projectValidation.mode` row; yaadgaar 1273 and 1048 step 7 added the 68-row `heat-db` table and three `chart` rows; recall P6 added the 70-row `recall`, 56-row `rank` and 56-row `embed` tables and nine gateway `recall.*` rows; adr S3 (yaadgaar 1408) added the 70-row `adr-db` table; yaadgaar 1431 added the 47-row `adr` table; yaadgaar 1432 added the two `memory-db` `retention.*` rows; yaadgaar 1436 added seven gateway `adr.*` rows and yaadgaar 1434 the eight-row `memory` table; yaadgaar 1149 grew the `memory` table by 70 rows). A row the parser cannot read
     # is an error, never a dropped row.
     rows = required_knobs.rows(FIXTURE.read_text(encoding="utf-8"))
-    assert len(rows) == 1716
+    assert len(rows) == 1786
     by_section = {}
     for section, _, _ in rows:
         by_section[section] = by_section.get(section, 0) + 1
     assert by_section == {
         "gateway": 144, "iam": 69, "iam-db": 63, "task": 46, "task-db": 65,
-        "project": 46, "project-db": 64, "tag": 60, "tag-db": 64, "memory-db": 68, "memory": 8,
+        "project": 46, "project-db": 64, "tag": 60, "tag-db": 64, "memory-db": 68, "memory": 78,
         "heat": 60, "heat-db": 68, "audit": 54, "audit-db": 69,
         "agent-prompt": 47, "agent-prompt-db": 68, "block": 47, "block-db": 70, "adr-db": 70, "adr": 47, "recall": 70, "rank": 56, "embed": 56, "platform": 163, "chart": 49, "seeder": 25,
     }
     required = sum(1 for _, _, klass in rows if klass.startswith("R-"))
-    assert required == 446  # 427 before ADR-1894 (memory-db and chart `projectValidation.mode` became OK), 425 after, +13 for the `adr` table, +2 for the `memory-db` `retention.*` rows, +3 for the gateway `adr.*` rows, +3 for the `memory` `embed.*` rows
+    assert required == 465  # 427 before ADR-1894 (memory-db and chart `projectValidation.mode` became OK), 425 after, +13 for the `adr` table, +2 for the `memory-db` `retention.*` rows, +3 for the gateway `adr.*` rows, +3 for the `memory` `embed.*` rows, +19 for the rest of the `memory` table (yaadgaar 1149)
 
 
 def test_the_parent_section_is_keyed_by_its_chart_name():
@@ -371,8 +371,7 @@ def test_memory_db_retention_windows_are_required_with_no_default():
 def test_the_adr_and_embed_hops_take_the_class_of_the_audit_hop():
     # yaadgaar 1436 item 3 and 1434 item 3 (ADR-1851 step 1): the optional `adr` upstream of
     # the gateway and the optional `embed` hop of `memory` are classed as the gateway `audit.*`
-    # rows. The `memory` table is partial (the rest wait for memory P7), so its other leaves
-    # are not listed and the gate counts them REQUIRED, as for any chart the list does not name.
+    # rows. memory P7 (yaadgaar 1149) completed the `memory` table to 78 rows.
     charts = required_knobs.knobs(FIXTURE.read_text(encoding="utf-8"))
     gateway, memory = charts["gateway"], charts["memory"]
     for key in ("host", "tls.enabled", "tls.caSecret"):
@@ -383,4 +382,23 @@ def test_the_adr_and_embed_hops_take_the_class_of_the_audit_hop():
         assert f"adr.{key}" in gateway["default_ok"], key
         assert f"embed.{key}" in memory["default_ok"], key
     assert memory["default_ok"].count("embedding.intervalSeconds") == 1
-    assert len(memory["required"]) + len(memory["default_ok"]) == 8
+    assert len(memory["required"]) + len(memory["default_ok"]) == 78
+
+
+def test_the_memory_table_classes_each_hop_as_its_sibling_and_leaves_two_leaves_unlisted():
+    # yaadgaar 1149 (memory P7) and 1188: the memoryDb, tag, queue and embed hops carry the same
+    # classes leaf for leaf (the queue and embed hops are the ADR-1851 step-1 optional hop),
+    # `networkPolicy.enabled` stays REQUIRED although memory#10 made its default `true`, and the two
+    # leaves with no sibling row, `sealKey.secretName` and `secretScan.deadlineMs`, are unlisted,
+    # so the gate counts them REQUIRED.
+    memory = required_knobs.knobs(FIXTURE.read_text(encoding="utf-8"))["memory"]
+    listed = memory["required"] + memory["default_ok"]
+    for leaf in ("port", "requestTimeoutSeconds", "tls.caSecret", "tls.caSecretKey", "tls.domain",
+                 "tls.clientCertSecret", "tls.clientCertSecretKey", "tls.clientKeySecretKey", "tls.enabled", "host"):
+        classes = {hop: ("required" if f"{hop}.{leaf}" in memory["required"] else "default_ok" if f"{hop}.{leaf}" in memory["default_ok"] else None)
+                   for hop in ("memoryDb", "tag", "queue", "embed")}
+        assert None not in classes.values(), (leaf, classes)
+        assert len(set(classes.values())) == 1, (leaf, classes)
+    assert "networkPolicy.enabled" in memory["required"]
+    for key in ("sealKey.secretName", "secretScan.deadlineMs"):
+        assert key not in listed, key
