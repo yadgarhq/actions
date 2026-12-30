@@ -1,8 +1,8 @@
 source-repository: yadgarhq/docs
 source-path: plans/adr-0705-knob-classification.md
-source-commit: f6415b07f6ade57bf478a70371c97f9cf8e38d10
-source-sha256: 91659d42d01f1086f74ef3c8788c5f5d7a8b81924bc5ee43c6b32e394c23bcbc
-source-lines: 111-1940
+source-commit: d60a8053b76a9c49f822a7a60ba7de307d649566
+source-sha256: 57ab288d5426db9e1200cade302e9e4b713ed85a4292a6fda0c265d7688870ed
+source-lines: 113-1944
 
 ## Per-chart tables
 
@@ -735,6 +735,8 @@ source-lines: 111-1940
 | `server.limits.maxConnectionAgeSeconds`       | OK         | runtime tuning (deployment.yaml:348)                                                                                                                                                                                                            | default `1800` + schema `required` (default still satisfies it)                     |
 | `projectValidation.mode`                      | OK         | deprecated and ignored: memory-db#38 (`5f9fd03`) makes it optional and untyped and nothing renders PROJECT_VALIDATION_MODE; the arm is on iff `orgGrants` is `enforcing`; a later step deletes the key (ADR-1894, yaadgaar #1170)               | optional, ignored                                                                   |
 | `projectValidation.orgGrants`                 | R-a        | authorisation: the binary reads PROJECT_VALIDATION_ORG_GRANTS with no default; the PROJECT read arm is on only when it is `enforcing` (ADR-1672, ADR-1894; deployment.yaml:329, render-checks.yaml:676)                                         | required (no default)                                                               |
+| `retention.claimDays`                         | R-b        | D9 claim replay window: a wrong-but-valid short window prunes claims early, so a late retry of the same key writes a duplicate (BGQ2 (b), ADR-1841); end state schema `required` (ADR-1851 step 3), no `values.yaml` key (deployment.yaml:280)  | required (no default)                                                               |
+| `retention.tombstoneDays`                     | R-b        | tombstone erase: a wrong-but-valid short value hard-deletes soft-deleted rows early (ADR-1721); end state schema `required` (ADR-1851 step 3), no `values.yaml` key (deployment.yaml:284)                                                       | required (no default)                                                               |
 
 ### heat
 
