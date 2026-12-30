@@ -2,8 +2,8 @@
   "source": {
     "repository": "yadgarhq/docs",
     "path": "plans/adr-0705-knob-classification.md",
-    "commit": "9480e6b6f8fea399f22cc49e0448f0424d1b1011",
-    "sha256": "d64ae57b4c094bc8f5e5f5763c8ab57b87a2fd20177f5bd2189633bf51490d4b"
+    "commit": "b6b8de52c0b5b132ec8330b91b39ad9b56bbccb7",
+    "sha256": "45ab906b062334846a30a4bfe144b683421240e484ec16030f40579a0efefa90"
   },
   "charts": {
     "adr-db": {
@@ -977,7 +977,6 @@
         "networkPolicy.enabled",
         "networkPolicy.scrapeFrom",
         "networkPolicy.scrapeFrom.namespace",
-        "projectValidation.mode",
         "projectValidation.orgGrants",
         "tls.clientAuth",
         "tls.clientCaSecret",
@@ -1013,6 +1012,7 @@
         "image.digest",
         "image.tag",
         "preStopSleepSeconds",
+        "projectValidation.mode",
         "replicaCount",
         "resources.limits.memory",
         "resources.requests.cpu",
@@ -1762,7 +1762,6 @@
         "global.hostname",
         "heat.decay.factor",
         "iam.networkPolicy.clients",
-        "memory-db.projectValidation.mode",
         "memory-db.projectValidation.orgGrants",
         "seeder.iam.tls.caSecret",
         "seeder.project.tls.caSecret",
@@ -1788,6 +1787,7 @@
         "iam.autoscaling.enabled",
         "memory-db.autoscaling.enabled",
         "memory-db.database.create",
+        "memory-db.projectValidation.mode",
         "memory.autoscaling.enabled",
         "platform.bootstrap.adminToken.secretName",
         "platform.bootstrap.create",

@@ -78,7 +78,7 @@ def test_every_plan_row_is_accounted_for():
         "agent-prompt": 47, "agent-prompt-db": 68, "block": 47, "block-db": 70, "adr-db": 70, "recall": 70, "rank": 56, "embed": 56, "platform": 163, "chart": 50, "seeder": 25,
     }
     required = sum(1 for _, _, klass in rows if klass.startswith("R-"))
-    assert required == 427
+    assert required == 425  # 427 before ADR-1894: memory-db and chart `projectValidation.mode` became OK
 
 
 def test_the_parent_section_is_keyed_by_its_chart_name():
@@ -247,9 +247,11 @@ def test_the_unlisted_gateway_and_chart_leaves_of_1324_are_classified():
         "queue.noticeBreakerSeconds", "queue.noticeTimeoutMilliseconds", "queue.tls.caSecretKey", "queue.tls.domain",
     ):
         assert key in gateway["default_ok"], key
-    assert {"projectValidation.mode", "projectValidation.orgGrants"} <= set(charts["memory-db"]["required"])
+    assert "projectValidation.orgGrants" in charts["memory-db"]["required"]
+    assert "projectValidation.mode" in charts["memory-db"]["default_ok"]  # ADR-1894: deprecated and ignored
     parent = charts["yadgar"]
-    assert {"memory-db.projectValidation.mode", "memory-db.projectValidation.orgGrants"} <= set(parent["required"])
+    assert "memory-db.projectValidation.orgGrants" in parent["required"]
+    assert "memory-db.projectValidation.mode" in parent["default_ok"]
     for key in (
         "tag.autoscaling.enabled", "tag-db.autoscaling.enabled", "tag-db.database.create",
         "memory.autoscaling.enabled", "memory-db.autoscaling.enabled", "memory-db.database.create",
@@ -265,7 +267,7 @@ def test_the_removed_gateway_key_and_every_heat_leaf_of_1325_and_1273_are_classi
     assert "projectValidation.mode" not in gateway["required"] + gateway["default_ok"]
     assert "projectValidation.orgGrants" in gateway["required"]
     assert "projectValidation.registryPollSeconds" in gateway["default_ok"]
-    assert "projectValidation.mode" in charts["memory-db"]["required"]  # yaadgaar 1170, not ruled
+    assert "projectValidation.mode" in charts["memory-db"]["default_ok"]  # yaadgaar 1170, ADR-1894: deprecated and ignored
     heat = charts["heat"]
     assert heat["required"] == sorted([
         "decay.factor", "heatDb.enabled", "heatDb.host", "heatDb.tls.caSecret", "heatDb.tls.enabled",
