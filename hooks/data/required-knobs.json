@@ -2,10 +2,63 @@
   "source": {
     "repository": "yadgarhq/docs",
     "path": "plans/adr-0705-knob-classification.md",
-    "commit": "9b6d6d054cce12284c84af964d447365e1c06896",
-    "sha256": "87975ebfe6c8855d76bae7c325dce8e4e5e0794cd6a63a4c7bf0ca2a6add574a"
+    "commit": "f6415b07f6ade57bf478a70371c97f9cf8e38d10",
+    "sha256": "91659d42d01f1086f74ef3c8788c5f5d7a8b81924bc5ee43c6b32e394c23bcbc"
   },
   "charts": {
+    "adr": {
+      "required": [
+        "adrDb.host",
+        "adrDb.tls.caSecret",
+        "adrDb.tls.enabled",
+        "autoscaling.prometheusAddress",
+        "image.repository",
+        "networkPolicy.clients",
+        "networkPolicy.enabled",
+        "networkPolicy.scrapeFrom",
+        "networkPolicy.scrapeFrom.namespace",
+        "tls.clientAuth",
+        "tls.clientCaSecret",
+        "tls.clientCaSecretKey",
+        "tls.enabled"
+      ],
+      "default_ok": [
+        "adrDb.port",
+        "adrDb.requestTimeoutSeconds",
+        "adrDb.tls.caSecretKey",
+        "adrDb.tls.clientCertSecret",
+        "adrDb.tls.clientCertSecretKey",
+        "adrDb.tls.clientKeySecretKey",
+        "adrDb.tls.domain",
+        "autoscaling.enabled",
+        "autoscaling.kedaOperator.apiVersion",
+        "autoscaling.maxReplicas",
+        "autoscaling.minReplicas",
+        "autoscaling.threshold",
+        "image.digest",
+        "image.tag",
+        "preStopSleepSeconds",
+        "replicaCount",
+        "resources.limits.memory",
+        "resources.requests.cpu",
+        "resources.requests.memory",
+        "rollingUpdate.maxSurge",
+        "rollingUpdate.maxUnavailable",
+        "server.limits.keepaliveIntervalSeconds",
+        "server.limits.keepaliveTimeoutSeconds",
+        "server.limits.maxConcurrentStreams",
+        "server.limits.maxConnectionAgeSeconds",
+        "server.limits.maxHeaderListBytes",
+        "terminationGracePeriodSeconds",
+        "tls.certSecret",
+        "tls.certSecretKey",
+        "tls.keySecretKey",
+        "topologySpread.enabled",
+        "topologySpread.maxSkew",
+        "topologySpread.topologyKey",
+        "topologySpread.whenUnsatisfiable"
+      ]
+    },
     "adr-db": {
       "required": [
         "autoscaling.prometheusAddress",
