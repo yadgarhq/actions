@@ -2,8 +2,8 @@
   "source": {
     "repository": "yadgarhq/docs",
     "path": "plans/adr-0705-knob-classification.md",
-    "commit": "b6b8de52c0b5b132ec8330b91b39ad9b56bbccb7",
-    "sha256": "45ab906b062334846a30a4bfe144b683421240e484ec16030f40579a0efefa90"
+    "commit": "9b6d6d054cce12284c84af964d447365e1c06896",
+    "sha256": "87975ebfe6c8855d76bae7c325dce8e4e5e0794cd6a63a4c7bf0ca2a6add574a"
   },
   "charts": {
     "adr-db": {
@@ -1787,7 +1787,6 @@
         "iam.autoscaling.enabled",
         "memory-db.autoscaling.enabled",
         "memory-db.database.create",
-        "memory-db.projectValidation.mode",
         "memory.autoscaling.enabled",
         "platform.bootstrap.adminToken.secretName",
         "platform.bootstrap.create",

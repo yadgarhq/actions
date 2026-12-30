@@ -58,7 +58,7 @@ def test_the_shipped_list_is_generated_from_the_vendored_plan_rows():
 
 
 def test_every_plan_row_is_accounted_for():
-    # 1653 rows in twenty-five per-chart tables (tag P7 added `tag`, `tag-db`
+    # 1652 rows in twenty-five per-chart tables (tag P7 added `tag`, `tag-db`
     # and the gateway `tag.*` rows, then the 13 cache and Valkey rows of `tag`; memory P7 added the 62 rows
     # of `memory-db`, and memory M24 two more; background P3 and P12 added three `retention.*`
     # rows and the seven-row `heat` table; audit P5 added the 54-row `audit` and 69-row
@@ -67,7 +67,7 @@ def test_every_plan_row_is_accounted_for():
     # `block` and `block-db` tables and 21 gateway rows, 9 more `chart` rows; yaadgaar 1324 added 14 gateway, 2 `memory-db` and 8 `chart` rows; yaadgaar 1273 added 53 `heat` rows and yaadgaar 1325 removed the gateway `projectValidation.mode` row; yaadgaar 1273 and 1048 step 7 added the 68-row `heat-db` table and three `chart` rows; recall P6 added the 70-row `recall`, 56-row `rank` and 56-row `embed` tables and nine gateway `recall.*` rows; adr S3 (yaadgaar 1408) added the 70-row `adr-db` table). A row the parser cannot read
     # is an error, never a dropped row.
     rows = required_knobs.rows(FIXTURE.read_text(encoding="utf-8"))
-    assert len(rows) == 1653
+    assert len(rows) == 1652
     by_section = {}
     for section, _, _ in rows:
         by_section[section] = by_section.get(section, 0) + 1
@@ -75,7 +75,7 @@ def test_every_plan_row_is_accounted_for():
         "gateway": 137, "iam": 69, "iam-db": 63, "task": 46, "task-db": 65,
         "project": 46, "project-db": 64, "tag": 60, "tag-db": 64, "memory-db": 66,
         "heat": 60, "heat-db": 68, "audit": 54, "audit-db": 69,
-        "agent-prompt": 47, "agent-prompt-db": 68, "block": 47, "block-db": 70, "adr-db": 70, "recall": 70, "rank": 56, "embed": 56, "platform": 163, "chart": 50, "seeder": 25,
+        "agent-prompt": 47, "agent-prompt-db": 68, "block": 47, "block-db": 70, "adr-db": 70, "recall": 70, "rank": 56, "embed": 56, "platform": 163, "chart": 49, "seeder": 25,
     }
     required = sum(1 for _, _, klass in rows if klass.startswith("R-"))
     assert required == 425  # 427 before ADR-1894: memory-db and chart `projectValidation.mode` became OK
@@ -251,7 +251,8 @@ def test_the_unlisted_gateway_and_chart_leaves_of_1324_are_classified():
     assert "projectValidation.mode" in charts["memory-db"]["default_ok"]  # ADR-1894: deprecated and ignored
     parent = charts["yadgar"]
     assert "memory-db.projectValidation.orgGrants" in parent["required"]
-    assert "memory-db.projectValidation.mode" in parent["default_ok"]
+    # yaadgaar 1170 step 2: chart#178 removed the key from the parent values, so it has no row.
+    assert "memory-db.projectValidation.mode" not in parent["required"] + parent["default_ok"]
     for key in (
         "tag.autoscaling.enabled", "tag-db.autoscaling.enabled", "tag-db.database.create",
         "memory.autoscaling.enabled", "memory-db.autoscaling.enabled", "memory-db.database.create",
