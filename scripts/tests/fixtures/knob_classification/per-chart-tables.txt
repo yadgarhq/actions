@@ -1,8 +1,8 @@
 source-repository: yadgarhq/docs
 source-path: plans/adr-0705-knob-classification.md
-source-commit: b6b8de52c0b5b132ec8330b91b39ad9b56bbccb7
-source-sha256: 45ab906b062334846a30a4bfe144b683421240e484ec16030f40579a0efefa90
-source-lines: 106-1884
+source-commit: 9b6d6d054cce12284c84af964d447365e1c06896
+source-sha256: 87975ebfe6c8855d76bae7c325dce8e4e5e0794cd6a63a4c7bf0ca2a6add574a
+source-lines: 108-1885
 
 ## Per-chart tables
 
@@ -1736,7 +1736,6 @@ source-lines: 106-1884
 | `memory.autoscaling.enabled`               | OK         | scaling toggle (no template read (subchart/upstream or passthrough))                                                                                                                                                                                                                                                 | default `true`                    |
 | `memory-db.autoscaling.enabled`            | OK         | scaling toggle (no template read (subchart/upstream or passthrough))                                                                                                                                                                                                                                                 | default `true`                    |
 | `memory-db.database.create`                | OK (HARD)  | composition toggle: in-cluster MariaDB CR (no template read (subchart/upstream or passthrough))                                                                                                                                                                                                                      | default `true`                    |
-| `memory-db.projectValidation.mode`         | OK         | deprecated and ignored: memory-db ignores it since memory-db#38; the parent still states it until the step-2 chart PR drops it (ADR-1894, yaadgaar #1170)                                                                                                                                                            | default `"enforcing"`             |
 | `memory-db.projectValidation.orgGrants`    | R-a        | authorisation switch, as the gateway rows; parent states it (no template read (subchart/upstream or passthrough)); chart#139                                                                                                                                                                                         | default `"counting"`              |
 | `agent-prompt.autoscaling.enabled`         | OK         | scaling toggle (no template read (subchart/upstream or passthrough))                                                                                                                                                                                                                                                 | default `true`                    |
 | `agent-prompt-db.autoscaling.enabled`      | OK         | scaling toggle (no template read (subchart/upstream or passthrough))                                                                                                                                                                                                                                                 | default `true`                    |
