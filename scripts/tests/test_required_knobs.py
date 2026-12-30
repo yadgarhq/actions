@@ -58,7 +58,7 @@ def test_the_shipped_list_is_generated_from_the_vendored_plan_rows():
 
 
 def test_every_plan_row_is_accounted_for():
-    # 1786 rows in twenty-seven per-chart tables (tag P7 added `tag`, `tag-db`
+    # 1789 rows in twenty-seven per-chart tables (tag P7 added `tag`, `tag-db`
     # and the gateway `tag.*` rows, then the 13 cache and Valkey rows of `tag`; memory P7 added the 62 rows
     # of `memory-db`, and memory M24 two more; background P3 and P12 added three `retention.*`
     # rows and the seven-row `heat` table; audit P5 added the 54-row `audit` and 69-row
@@ -67,7 +67,7 @@ def test_every_plan_row_is_accounted_for():
     # `block` and `block-db` tables and 21 gateway rows, 9 more `chart` rows; yaadgaar 1324 added 14 gateway, 2 `memory-db` and 8 `chart` rows; yaadgaar 1273 added 53 `heat` rows and yaadgaar 1325 removed the gateway `projectValidation.mode` row; yaadgaar 1273 and 1048 step 7 added the 68-row `heat-db` table and three `chart` rows; recall P6 added the 70-row `recall`, 56-row `rank` and 56-row `embed` tables and nine gateway `recall.*` rows; adr S3 (yaadgaar 1408) added the 70-row `adr-db` table; yaadgaar 1431 added the 47-row `adr` table; yaadgaar 1432 added the two `memory-db` `retention.*` rows; yaadgaar 1436 added seven gateway `adr.*` rows and yaadgaar 1434 the eight-row `memory` table; yaadgaar 1149 grew the `memory` table by 70 rows). A row the parser cannot read
     # is an error, never a dropped row.
     rows = required_knobs.rows(FIXTURE.read_text(encoding="utf-8"))
-    assert len(rows) == 1786
+    assert len(rows) == 1789
     by_section = {}
     for section, _, _ in rows:
         by_section[section] = by_section.get(section, 0) + 1
@@ -75,10 +75,10 @@ def test_every_plan_row_is_accounted_for():
         "gateway": 144, "iam": 69, "iam-db": 63, "task": 46, "task-db": 65,
         "project": 46, "project-db": 64, "tag": 60, "tag-db": 64, "memory-db": 68, "memory": 78,
         "heat": 60, "heat-db": 68, "audit": 54, "audit-db": 69,
-        "agent-prompt": 47, "agent-prompt-db": 68, "block": 47, "block-db": 70, "adr-db": 70, "adr": 47, "recall": 70, "rank": 56, "embed": 56, "platform": 163, "chart": 49, "seeder": 25,
+        "agent-prompt": 47, "agent-prompt-db": 68, "block": 47, "block-db": 70, "adr-db": 70, "adr": 47, "recall": 70, "rank": 56, "embed": 59, "platform": 163, "chart": 49, "seeder": 25,
     }
     required = sum(1 for _, _, klass in rows if klass.startswith("R-"))
-    assert required == 465  # 427 before ADR-1894 (memory-db and chart `projectValidation.mode` became OK), 425 after, +13 for the `adr` table, +2 for the `memory-db` `retention.*` rows, +3 for the gateway `adr.*` rows, +3 for the `memory` `embed.*` rows, +19 for the rest of the `memory` table (yaadgaar 1149)
+    assert required == 465  # 427 before ADR-1894 (memory-db and chart `projectValidation.mode` became OK), 425 after, +13 for the `adr` table, +2 for the `memory-db` `retention.*` rows, +3 for the gateway `adr.*` rows, +3 for the `memory` `embed.*` rows, +19 for the rest of the `memory` table (yaadgaar 1149); the three `embed` `model.*` rows are OK (yaadgaar 1426)
 
 
 def test_the_parent_section_is_keyed_by_its_chart_name():
@@ -318,7 +318,7 @@ def test_every_heat_db_leaf_and_the_parent_heat_leaves_are_classified():
 def test_every_recall_rank_and_embed_leaf_and_the_gateway_recall_keys_are_classified():
     # recall P6 (yaadgaar 756, 821): three new chart tables and nine gateway `recall.*` rows.
     charts = required_knobs.knobs(FIXTURE.read_text(encoding="utf-8"))
-    counts = {"recall": (20, 50), "rank": (14, 42), "embed": (14, 42)}
+    counts = {"recall": (20, 50), "rank": (14, 42), "embed": (14, 45)}
     for name, (required, default_ok) in counts.items():
         chart = charts[name]
         assert (len(chart["required"]), len(chart["default_ok"])) == (required, default_ok), name
@@ -402,3 +402,13 @@ def test_the_memory_table_classes_each_hop_as_its_sibling_and_leaves_two_leaves_
     assert "networkPolicy.enabled" in memory["required"]
     for key in ("sealKey.secretName", "secretScan.deadlineMs"):
         assert key not in listed, key
+
+
+def test_the_embed_model_overrides_are_default_ok():
+    # yaadgaar 1426 item 2 (embed#24, ADR-1890): `model.queryPrompt`, `model.documentPrompt` and
+    # `model.maxSeqLength` are optional overrides with no chart default (ADR-0569). Each is OK:
+    # the vector cache key and `checkpoint_sha256` both follow a set value.
+    embed = required_knobs.knobs(FIXTURE.read_text(encoding="utf-8"))["embed"]
+    for key in ("model.queryPrompt", "model.documentPrompt", "model.maxSeqLength"):
+        assert key in embed["default_ok"], key
+        assert key not in embed["required"], key

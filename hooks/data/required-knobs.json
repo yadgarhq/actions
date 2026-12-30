@@ -2,8 +2,8 @@
   "source": {
     "repository": "yadgarhq/docs",
     "path": "plans/adr-0705-knob-classification.md",
-    "commit": "7cddf0dd2101e2525b53a4d3546eacf6129ccec0",
-    "sha256": "74a037ca56e96a165fef8e63d2dd1afe740d9236f665ff98ff3bbf33dd6dc3f9"
+    "commit": "92c2ed89f4fd96d48815d0079f4fc3261dcaf95a",
+    "sha256": "a6c743c326c788ed9d5c3f0d3be2a15be0dc44b3f22d68ab15beb61cd75bc36b"
   },
   "charts": {
     "adr": {
@@ -560,8 +560,11 @@
         "inferenceThreads",
         "model.digest",
         "model.dir",
+        "model.documentPrompt",
         "model.family",
         "model.id",
+        "model.maxSeqLength",
+        "model.queryPrompt",
         "model.revision",
         "preStopSleepSeconds",
         "replicaCount",
