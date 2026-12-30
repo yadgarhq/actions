@@ -58,16 +58,16 @@ def test_the_shipped_list_is_generated_from_the_vendored_plan_rows():
 
 
 def test_every_plan_row_is_accounted_for():
-    # 1652 rows in twenty-five per-chart tables (tag P7 added `tag`, `tag-db`
+    # 1699 rows in twenty-six per-chart tables (tag P7 added `tag`, `tag-db`
     # and the gateway `tag.*` rows, then the 13 cache and Valkey rows of `tag`; memory P7 added the 62 rows
     # of `memory-db`, and memory M24 two more; background P3 and P12 added three `retention.*`
     # rows and the seven-row `heat` table; audit P5 added the 54-row `audit` and 69-row
     # `audit-db` tables, gateway `sourceAddress.trustedProxyCidrs` and two iam
     # `authEvents.*` rows; agent-prompt, block P6 added the `agent-prompt`, `agent-prompt-db`,
-    # `block` and `block-db` tables and 21 gateway rows, 9 more `chart` rows; yaadgaar 1324 added 14 gateway, 2 `memory-db` and 8 `chart` rows; yaadgaar 1273 added 53 `heat` rows and yaadgaar 1325 removed the gateway `projectValidation.mode` row; yaadgaar 1273 and 1048 step 7 added the 68-row `heat-db` table and three `chart` rows; recall P6 added the 70-row `recall`, 56-row `rank` and 56-row `embed` tables and nine gateway `recall.*` rows; adr S3 (yaadgaar 1408) added the 70-row `adr-db` table). A row the parser cannot read
+    # `block` and `block-db` tables and 21 gateway rows, 9 more `chart` rows; yaadgaar 1324 added 14 gateway, 2 `memory-db` and 8 `chart` rows; yaadgaar 1273 added 53 `heat` rows and yaadgaar 1325 removed the gateway `projectValidation.mode` row; yaadgaar 1273 and 1048 step 7 added the 68-row `heat-db` table and three `chart` rows; recall P6 added the 70-row `recall`, 56-row `rank` and 56-row `embed` tables and nine gateway `recall.*` rows; adr S3 (yaadgaar 1408) added the 70-row `adr-db` table; yaadgaar 1431 added the 47-row `adr` table). A row the parser cannot read
     # is an error, never a dropped row.
     rows = required_knobs.rows(FIXTURE.read_text(encoding="utf-8"))
-    assert len(rows) == 1652
+    assert len(rows) == 1699
     by_section = {}
     for section, _, _ in rows:
         by_section[section] = by_section.get(section, 0) + 1
@@ -75,10 +75,10 @@ def test_every_plan_row_is_accounted_for():
         "gateway": 137, "iam": 69, "iam-db": 63, "task": 46, "task-db": 65,
         "project": 46, "project-db": 64, "tag": 60, "tag-db": 64, "memory-db": 66,
         "heat": 60, "heat-db": 68, "audit": 54, "audit-db": 69,
-        "agent-prompt": 47, "agent-prompt-db": 68, "block": 47, "block-db": 70, "adr-db": 70, "recall": 70, "rank": 56, "embed": 56, "platform": 163, "chart": 49, "seeder": 25,
+        "agent-prompt": 47, "agent-prompt-db": 68, "block": 47, "block-db": 70, "adr-db": 70, "adr": 47, "recall": 70, "rank": 56, "embed": 56, "platform": 163, "chart": 49, "seeder": 25,
     }
     required = sum(1 for _, _, klass in rows if klass.startswith("R-"))
-    assert required == 425  # 427 before ADR-1894: memory-db and chart `projectValidation.mode` became OK
+    assert required == 438  # 427 before ADR-1894 (memory-db and chart `projectValidation.mode` became OK), 425 after, +13 for the `adr` table
 
 
 def test_the_parent_section_is_keyed_by_its_chart_name():
@@ -86,7 +86,7 @@ def test_the_parent_section_is_keyed_by_its_chart_name():
     charts = required_knobs.knobs(FIXTURE.read_text(encoding="utf-8"))
     assert set(charts) == {
         "gateway", "iam", "iam-db", "task", "task-db", "project", "project-db", "tag", "tag-db", "memory-db",
-        "heat", "heat-db", "audit", "audit-db", "agent-prompt", "agent-prompt-db", "block", "block-db", "adr-db", "recall", "rank", "embed", "platform", "yadgar", "seeder",
+        "heat", "heat-db", "audit", "audit-db", "agent-prompt", "agent-prompt-db", "block", "block-db", "adr-db", "adr", "recall", "rank", "embed", "platform", "yadgar", "seeder",
     }
     assert "global.hostname" in charts["yadgar"]["required"]
 
@@ -340,3 +340,19 @@ def test_every_adr_db_leaf_is_classified_and_the_s3_knobs_are_required():
     assert "projectValidation.mode" not in chart["required"] + chart["default_ok"]
     for key in ("database.createAppAccount", "database.appUser", "database.appPasswordSecret", "database.appPasswordJob.image", "image.tag"):
         assert key in chart["default_ok"], key
+
+
+def test_every_adr_leaf_is_classified_as_the_block_chart_it_copies():
+    # yaadgaar 1431 (adr S6): the `adr` chart is listed whole, 47 leaves, as `block` with
+    # `adrDb.*` for `blockDb.*`. An unlisted leaf of a listed chart counts as REQUIRED.
+    charts = required_knobs.knobs(FIXTURE.read_text(encoding="utf-8"))
+    adr, block = charts["adr"], charts["block"]
+    assert len(adr["required"]) + len(adr["default_ok"]) == 47
+    swap = lambda keys: sorted(k.replace("blockDb", "adrDb") for k in keys)
+    assert adr["required"] == swap(block["required"])
+    assert adr["default_ok"] == swap(block["default_ok"])
+    for key in ("adrDb.host", "adrDb.tls.caSecret", "adrDb.tls.enabled", "tls.enabled", "tls.clientAuth"):
+        assert key in adr["required"], key
+    for key in ("adrDb.port", "adrDb.requestTimeoutSeconds", "adrDb.tls.caSecretKey", "adrDb.tls.domain",
+                "server.limits.maxConnectionAgeSeconds"):
+        assert key in adr["default_ok"], key
