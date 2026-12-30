@@ -2,8 +2,8 @@
   "source": {
     "repository": "yadgarhq/docs",
     "path": "plans/adr-0705-knob-classification.md",
-    "commit": "f6415b07f6ade57bf478a70371c97f9cf8e38d10",
-    "sha256": "91659d42d01f1086f74ef3c8788c5f5d7a8b81924bc5ee43c6b32e394c23bcbc"
+    "commit": "d60a8053b76a9c49f822a7a60ba7de307d649566",
+    "sha256": "57ab288d5426db9e1200cade302e9e4b713ed85a4292a6fda0c265d7688870ed"
   },
   "charts": {
     "adr": {
@@ -1031,6 +1031,8 @@
         "networkPolicy.scrapeFrom",
         "networkPolicy.scrapeFrom.namespace",
         "projectValidation.orgGrants",
+        "retention.claimDays",
+        "retention.tombstoneDays",
         "tls.clientAuth",
         "tls.clientCaSecret",
         "tls.clientCaSecretKey",
