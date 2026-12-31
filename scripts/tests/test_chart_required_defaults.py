@@ -1601,3 +1601,20 @@ def test_an_if_binding_resolves_like_an_assignment(source, expected):
 def test_an_if_binding_under_a_rebound_dot_is_unresolved():
     found, refused = paths('{{ range .Values.w }}{{ if $v := .Values.P }}{{ required "m" $v.a }}{{ end }}{{ end }}')
     assert found == [] and len(refused) == 1, (found, refused)
+
+
+@pytest.mark.parametrize(
+    "values, named",
+    [
+        ("a: 1\n  x: 0\n", "'  x: 0'"),
+        ('a: "1"\n  x: 0\n', "'  x: 0'"),
+        ("a: ? x\n", "'a: ? x'"),
+    ],
+)
+def test_a_values_shape_helm_refuses_is_refused_with_its_line(tmp_path, values, named):
+    # yaadgaar 670, 676: scan_values refuses the file; the hook must report it as
+    # UNMODELLED_VALUES naming the line, never skip the chart.
+    chart(tmp_path, values)
+    result = run(tmp_path)
+    assert result.returncode == 1 and "UNMODELLED_VALUES" in result.stdout, result.stdout
+    assert named in result.stdout, result.stdout
