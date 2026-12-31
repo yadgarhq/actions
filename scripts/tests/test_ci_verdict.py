@@ -2210,6 +2210,32 @@ def test_535_a_full_run_past_the_default_bound_still_refuses_and_names_the_wait(
     assert clock.now == 1500
 
 
+def test_535_the_default_bound_refuses_over_a_standing_green_and_never_passes():
+    """At the 1500 s default, an older green does not carry past a newer run still checking.
+
+    Kills the mutant that returns the standing verdict at the bound instead of
+    refusing: a timeout must never read as a pass.
+    """
+    clock = Clock()
+
+    def runs():
+        return full_run("34007298356", "success", at="2026-09-06T02:46:12Z") + full_run_in_progress(
+            FULL
+        )
+
+    with pytest.raises(ci_verdict.Refused) as exc:
+        gate(
+            edited_needs(),
+            by_name(runs),
+            budget=ci_verdict.DEFAULT_WAIT_SECONDS,
+            sleep=clock.sleep,
+            clock=clock,
+        )
+    assert "Waited 1500s" in str(exc.value)
+    assert FULL in str(exc.value)
+    assert clock.now == 1500
+
+
 # Review of actions#184: a red is dropped only on POSITIVE text-only proof, the
 # full listing is read before the named one, and a re-run is waited for.
 
