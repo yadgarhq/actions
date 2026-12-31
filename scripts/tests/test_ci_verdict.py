@@ -1881,7 +1881,8 @@ def test_the_passed_job_outlives_the_wait_bound():
     job = yaml.safe_load(CI_PR.read_text(encoding="utf-8"))["jobs"]["passed"]
     minutes = job.get("timeout-minutes")
     assert isinstance(minutes, int)
-    assert minutes * 60 > ci_verdict.DEFAULT_WAIT_SECONDS
+    # The bound plus five minutes for checkout, setup and the gate itself.
+    assert minutes * 60 >= ci_verdict.DEFAULT_WAIT_SECONDS + 300
     assert minutes <= 30
 
 
@@ -1966,7 +1967,7 @@ def test_main_arms_the_wait_with_the_workflows_sentinels(monkeypatch):
 
 def test_the_wait_bound_defaults_to_the_measured_ceiling(monkeypatch):
     monkeypatch.delenv("CARRY_FORWARD_WAIT_SECONDS", raising=False)
-    assert ci_verdict.wait_budget() == ci_verdict.DEFAULT_WAIT_SECONDS == 600
+    assert ci_verdict.wait_budget() == ci_verdict.DEFAULT_WAIT_SECONDS == 1500
     monkeypatch.setenv("CARRY_FORWARD_WAIT_SECONDS", "0")
     assert ci_verdict.wait_budget() == 0
 
@@ -2135,12 +2136,104 @@ def test_535_no_sentinels_refuses_even_over_a_green_verdict():
         resolve("x")
 
 
-def test_535_the_wait_bound_is_unchanged():
-    """ADR-1033's 600 s stays. A full run longer than it still reddens the racing edit.
+def test_535_the_wait_bound_exceeds_the_slowest_measured_full_run():
+    """Ruled 2026-11-07 (option a): the bound is above `store`'s 1128 s full run.
 
-    This fix ends the poisoning of the NEXT edit; it does not lengthen the wait.
+    The 600 s bound refused a racing edit on every full run slower than ten
+    minutes. 1500 s keeps a margin over the slowest measured run.
     """
-    assert ci_verdict.DEFAULT_WAIT_SECONDS == 600
+    assert ci_verdict.DEFAULT_WAIT_SECONDS == 1500
+    assert ci_verdict.DEFAULT_WAIT_SECONDS > 1128
+
+
+def test_535_a_text_only_edit_waits_out_a_1128_second_full_run_and_passes():
+    """The platform#74 race at the default bound: the full run lands at 1128 s, green."""
+    clock = Clock()
+
+    def runs():
+        mine = [check_run(OWN_RUN, None, status="in_progress")]
+        edit = text_only_done(EDIT_1, "failure")
+        if clock.now < 1128:
+            return mine + edit + full_run_in_progress(FULL)
+        return mine + edit + full_run(FULL, "success", at="2026-09-06T03:00:00Z")
+
+    ok, rows, _ = gate(
+        edited_needs(),
+        by_name(runs),
+        budget=ci_verdict.DEFAULT_WAIT_SECONDS,
+        sleep=clock.sleep,
+        clock=clock,
+    )
+    assert ok, [r for r in rows if not r[4]]
+    assert 1128 <= clock.now < ci_verdict.DEFAULT_WAIT_SECONDS
+
+
+def test_535_a_1128_second_full_run_that_fails_still_reddens_the_edit():
+    """Waiting longer never turns a red full run green."""
+    clock = Clock()
+
+    def runs():
+        edit = text_only_done(EDIT_1, "failure")
+        if clock.now < 1128:
+            return edit + full_run_in_progress(FULL)
+        return edit + full_run(FULL, "failure", at="2026-09-06T03:00:00Z")
+
+    with pytest.raises(ci_verdict.Refused) as exc:
+        gate(
+            edited_needs(),
+            by_name(runs),
+            budget=ci_verdict.DEFAULT_WAIT_SECONDS,
+            sleep=clock.sleep,
+            clock=clock,
+        )
+    assert "'failure'" in str(exc.value)
+
+
+def test_535_a_full_run_past_the_default_bound_still_refuses_and_names_the_wait():
+    """A run still checking at the bound is never a pass, and the refusal says why."""
+    clock = Clock()
+
+    def runs():
+        return text_only_done(EDIT_1, "failure") + full_run_in_progress(FULL)
+
+    with pytest.raises(ci_verdict.Refused) as exc:
+        gate(
+            edited_needs(),
+            by_name(runs),
+            budget=ci_verdict.DEFAULT_WAIT_SECONDS,
+            sleep=clock.sleep,
+            clock=clock,
+        )
+    assert "Waited 1500s" in str(exc.value)
+    assert FULL in str(exc.value)
+    assert "still checking" in str(exc.value)
+    assert clock.now == 1500
+
+
+def test_535_the_default_bound_refuses_over_a_standing_green_and_never_passes():
+    """At the 1500 s default, an older green does not carry past a newer run still checking.
+
+    Kills the mutant that returns the standing verdict at the bound instead of
+    refusing: a timeout must never read as a pass.
+    """
+    clock = Clock()
+
+    def runs():
+        return full_run("34007298356", "success", at="2026-09-06T02:46:12Z") + full_run_in_progress(
+            FULL
+        )
+
+    with pytest.raises(ci_verdict.Refused) as exc:
+        gate(
+            edited_needs(),
+            by_name(runs),
+            budget=ci_verdict.DEFAULT_WAIT_SECONDS,
+            sleep=clock.sleep,
+            clock=clock,
+        )
+    assert "Waited 1500s" in str(exc.value)
+    assert FULL in str(exc.value)
+    assert clock.now == 1500
 
 
 # Review of actions#184: a red is dropped only on POSITIVE text-only proof, the
