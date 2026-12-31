@@ -326,6 +326,18 @@ TEMPLATE_ACTION = re.compile(r"\{\{-?\s*(?P<word>[a-z]+)\b(?P<arg>[^}]*?)-?\}\}"
 VALUES_REFERENCE = re.compile(r"^\.Values\.(?P<path>[A-Za-z0-9_.]+)$")
 SEQUENCE_ITEM = re.compile(r"^(?P<indent>[ ]*)-[ ]")
 TEMPLATE_ACTION_BODY = re.compile(r"^\{\{-?\s*(?P<body>.*?)\s*-?\}\}$", re.DOTALL)
+# THE TEMPLATE'S CONTROLS AND SPACES (yaadgaar 623), measured on helm v4.3.3. Go's
+# template breaks a line on none of the 25 non-ASCII-blank `isspace()` characters, and
+# `splitlines()` breaks on nine: the six controls and U+0085, U+2028, U+2029. Text after
+# one was read as a line of its own, so a key inside a comment Helm never renders
+# satisfied the gate. Helm refuses a rendered line holding a control and reads the three
+# YAML breaks as a line end, so a template holding any of the nine is refused whole.
+# Inside an action that is not a comment or a literal, every one of the 25 is a parse
+# error, and `\s` in `TEMPLATE_ACTION` accepted them.
+TEMPLATE_UNREADABLE_BREAKS = HELM_REFUSED_CONTROLS + "\x85\u2028\u2029"
+ACTION_SPAN = re.compile(r"\{\{.*?\}\}", re.DOTALL)
+ACTION_COMMENT = re.compile(r"\{\{(?:- )?/\*")
+ACTION_LITERAL = re.compile(r"\"(?:\\.|[^\"\\])*\"|`[^`]*`|'(?:\\.|[^'\\])*'", re.DOTALL)
 # An operand rooted at the values tree, with or without the `$` that reaches the
 # root context from inside a `with` block.
 ROOTED_OPERAND = re.compile(r"^\$?\.Values\.(?P<path>[A-Za-z0-9_.]+)$")
@@ -1157,6 +1169,8 @@ class Template:
     # between that key and the next one at its own indentation or shallower. Ledger
     # 911; `block_of` is the only reader.
     ordered: tuple = ()
+    # Why the whole template is refused unread (yaadgaar 623), or "".
+    reason: str = ""
 
     # `first()` lived here and is DELETED: every caller went through it without
     # evaluating a guard, which is exactly how five of the seven baseline fields kept
@@ -1206,6 +1220,27 @@ def guard_state(guard: Guard, values: Values) -> str:
     return GUARD_UNMODELLED
 
 
+def template_refusal(text: str) -> str:
+    """Why this gate cannot read `text` as a Go template, or "" (yaadgaar 623)."""
+    for char in TEMPLATE_UNREADABLE_BREAKS:
+        if char in text:
+            return (
+                f"the character U+{ord(char):04X}, which Helm refuses or reads as a "
+                f"line break where Go's template does not"
+            )
+    for span in ACTION_SPAN.finditer(text):
+        action = span.group(0)
+        if ACTION_COMMENT.match(action):
+            continue
+        found = next((c for c in ACTION_LITERAL.sub("", action) if unicode_space(c)), None)
+        if found is not None:
+            return (
+                f"the Unicode space U+{ord(found):04X} inside a `{{{{ }}}}` action, "
+                f"which Helm refuses to parse"
+            )
+    return ""
+
+
 def scan_template(text: str) -> Template:
     """Read a Go-templated manifest: where each key sits, and under which guards.
 
@@ -1219,6 +1254,9 @@ def scan_template(text: str) -> Template:
     the item 5 fail-open was built on, and `prestop_sleep` reads the handler's own
     structure instead. Neither is kept as an unread field.
     """
+    refusal = template_refusal(text)
+    if refusal:
+        return Template({}, False, (), refusal)
     keys: dict = {}
     ordered: list = []
     stack: list = []
@@ -1520,7 +1558,7 @@ def guard_verdict(occurrences, values: Values):
     return renderable, blocking
 
 
-def guard_message(blocking, field: str, where: str, tail: str = "") -> str:
+def guard_message(blocking, field: str, where: str, tail: str = "", values=None) -> str:
     """Why a guard stops a field rendering. FOUR CAUSES, FOUR MESSAGES (ledger 897).
 
     The shipped gate printed "values.yaml leaves it off" for all four, which is a
@@ -1542,6 +1580,13 @@ def guard_message(blocking, field: str, where: str, tail: str = "") -> str:
             f"REFUSED rather than ignored: treating it as always-true passes a chart "
             f"whose field renders nothing. Write the condition over a single "
             f"`.Values` path, or set the field unguarded.{tail}"
+        )
+    if state == GUARD_UNMODELLED and values is not None and not values.modelled:
+        # The whole file is refused, so no path was read to a construct (yaadgaar 623).
+        return (
+            f"{prefix}{named} is on, and values.yaml cannot be read by this gate: "
+            f"{values.reason}. The chart is refused because this gate cannot tell "
+            f"whether the field renders.{tail}"
         )
     if state == GUARD_UNMODELLED:
         return (
@@ -1608,7 +1653,7 @@ def renders(
     undecided = blocking is not None and blocking[2] == GUARD_UNMODELLED
     if not judge.assert_that(
         bool(renderable) and not undecided,
-        guard_message(blocking, key, where, tail),
+        guard_message(blocking, key, where, tail, values),
     ):
         return []
     return renderable
@@ -2228,7 +2273,10 @@ def judge_deployment_fields(
     structure = Judge(verdict, "template")
     if not structure.assert_that(
         template.balanced,
-        f"{where} — the Go template's `{{{{ if }}}}`/`{{{{ with }}}}`/`{{{{ end }}}}` "
+        f"{where} carries {template.reason}, so this gate cannot tell which lines Helm "
+        f"renders. The chart is refused rather than passed."
+        if template.reason
+        else f"{where} — the Go template's `{{{{ if }}}}`/`{{{{ with }}}}`/`{{{{ end }}}}` "
         f"actions do not balance, so this gate cannot tell which values guard which "
         f"field.",
     ):
