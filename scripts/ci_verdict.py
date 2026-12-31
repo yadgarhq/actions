@@ -672,6 +672,71 @@ def run_of(entry):
     return m.group(1) if m else None
 
 
+# Yaadgaar 600. WHO PRODUCED A `ci / *` CHECK RUN.
+#
+# The check name is a convention, not an identity: `ci / passed` is the caller
+# job's name plus the called job's name, and anything that can add a workflow
+# to the repository, or an app with `checks: write`, can post a check run with
+# that name. Without this a forged green is carried forward by a text-only edit.
+#
+# WHAT THE API LETS US BIND, measured on yadgarhq/actions@1eb6328: every
+# Actions job's check run carries `app` = {id: 15368, slug: "github-actions"}
+# and `details_url` = `https://github.com/<repo>/actions/runs/<run>/job/<job>`.
+# So an entry is attributed to this repository's Actions only when the app id
+# AND slug are those and the `details_url` is exactly that shape in THIS repo.
+# That excludes every other app and every external URL.
+#
+# WHAT IT CANNOT BIND: the workflow. A check run names no workflow path, and
+# any workflow in this repository is also `github-actions`. Binding the path
+# needs `GET /actions/runs/{id}`, which needs `actions: read`, a permission
+# `ci-pr.yaml` and its callers do not grant. That is a separate, wider change.
+#
+# AN UNATTRIBUTABLE ENTRY REFUSES, it is not skipped (ADR-1898). Skipping a
+# red one would hide a verdict; counting a green one would forge it. A refusal
+# only reddens this run, so it cannot be turned into a pass.
+
+ACTIONS_APP_ID = 15368
+ACTIONS_APP_SLUG = "github-actions"
+
+
+def attributed_to_actions(entry, repo):
+    """True when `entry` is an Actions job's check run in `repo`, by app and URL."""
+    app = entry.get("app")
+    if not isinstance(app, dict):
+        return False
+    if app.get("id") != ACTIONS_APP_ID or app.get("slug") != ACTIONS_APP_SLUG:
+        return False
+    url = entry.get("details_url")
+    if not isinstance(url, str) or not repo:
+        return False
+    return (
+        re.fullmatch(
+            r"https://github\.com/" + re.escape(repo) + r"/actions/runs/\d+(/attempts/\d+)?/job/\d+",
+            url,
+            re.IGNORECASE,
+        )
+        is not None
+    )
+
+
+def refuse_unattributable(runs, repo, check_name):
+    """Refuse when any `ci / *` entry in `runs` is not an Actions job's of `repo`."""
+    prefix = check_name.rpartition(" / ")[0] + " / "
+    bad = [
+        r
+        for r in runs
+        if str(r.get("name") or "").startswith(prefix) and not attributed_to_actions(r, repo)
+    ]
+    if bad:
+        shown = ", ".join(f"{r.get('name')!r} ({r.get('details_url')!r})" for r in bad[:3])
+        raise Refused(
+            f"{len(bad)} `{prefix}*` check run(s) on this commit are unattributable: "
+            f"not produced by `{ACTIONS_APP_SLUG}` (app {ACTIONS_APP_ID}) for a job of "
+            f"{repo}: {shown}. A check that cannot be attributed is refused, never "
+            f"ignored."
+        )
+
+
 def sibling_runs(runs, run_id, sha, check_name, sentinels):
     """Other runs of this caller job: (executed the checks, proven text-only, still checking `sha`).
 
@@ -759,6 +824,7 @@ def await_standing_verdict(fetch, repo, sha, run_id, check_name, sentinels, budg
         except NoStandingVerdict:
             pass
         listing = fetch_all_check_runs(fetch, repo, sha)
+        refuse_unattributable(listing, repo, check_name)
         admitted, text_only, pending = sibling_runs(listing, run_id, sha, check_name, sentinels)
         snapshot = [r for r in listing if r.get("name") == check_name]
         absent = None

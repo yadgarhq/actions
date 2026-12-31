@@ -174,3 +174,96 @@ def test_the_install_download_retries(name, job, jobs, index, steps):
         assert re.search(r"\s--retry\s+3(\s|$)", line), f"{name}:{job}: {line.strip()}"
         assert re.search(r"\s--retry-all-errors(\s|$)", line), f"{name}:{job}: {line.strip()}"
     assert run.index("curl") < run.index("sha256sum -c")
+
+
+# ---------------------------------------------------------------------------
+# yaadgaar 600: the sha256 check is pinned exactly, not by substring
+# ---------------------------------------------------------------------------
+#
+# `is_verified_install` only finds the step by the substring `sha256sum -c`, and
+# the order test only checks that `curl` comes first. The mutant
+# `sha256sum -c - || true` passes both: the check runs, its failure is eaten, and
+# the tarball is unpacked as root unverified. So the step's script is pinned line
+# by line. The check below is also run over mutants of the real step text, so a
+# loosened check is shown to be refused rather than assumed.
+
+SHA_LINE = 'echo "${SHA256}  ${file}" | sha256sum -c -'
+SHA_ASSIGN = 'SHA256="$TRIVY_SHA256"'
+FILE_ASSIGN = 'file="$RUNNER_TEMP/trivy.tar.gz"'
+UNPACK = 'sudo tar -xzf "$file" -C /usr/local/bin trivy'
+STRICT = "set -euo pipefail"
+
+
+def sha_check_defects(step):
+    """Why this install step's checksum check is not exactly the pinned one; [] when it is."""
+    run = str(step.get("run", ""))
+    lines = [ln.strip() for ln in run.splitlines()]
+    code = [ln for ln in lines if ln and not ln.startswith("#")]
+    defects = []
+    if step.get("shell") not in (None, "bash"):
+        defects.append(f"shell is {step.get('shell')!r}, not the default bash")
+    if not code or code[0] != STRICT:
+        defects.append(f"first command is not `{STRICT}`")
+    if "set +" in run:
+        defects.append("the script relaxes a shell option with `set +`")
+    if re.search(r"\|\|\s*(true|:|exit\s+0)\b|\|\|\s*\{?\s*:", run):
+        defects.append("the script swallows a failure with `|| true`")
+    for ln in code:
+        if "sha256sum" in ln and ln != SHA_LINE:
+            defects.append(f"a sha256sum line is not the exact pinned one: {ln!r}")
+    if code.count(SHA_LINE) != 1:
+        defects.append(f"the exact line `{SHA_LINE}` occurs {code.count(SHA_LINE)} times, not once")
+    for needed in (SHA_ASSIGN, FILE_ASSIGN, UNPACK):
+        if code.count(needed) != 1:
+            defects.append(f"the exact line `{needed}` occurs {code.count(needed)} times, not once")
+    if not defects:
+        curl = next((i for i, ln in enumerate(code) if ln.startswith("curl ")), None)
+        if curl is None or not (curl < code.index(SHA_LINE) < code.index(UNPACK)):
+            defects.append("order is not curl, then the exact sha256sum check, then the unpack")
+    return defects
+
+
+@pytest.mark.parametrize("name,job,jobs,index,steps", INSTALLS, ids=INSTALL_IDS)
+def test_the_install_pins_sha256sum_exactly(name, job, jobs, index, steps):
+    assert sha_check_defects(steps[index]) == []
+
+
+def _mutants(run):
+    """One loosened variant of an install script per entry; each must be refused."""
+    out = {
+        "or-true": run.replace(SHA_LINE, SHA_LINE + " || true"),
+        "or-colon": run.replace(SHA_LINE, SHA_LINE + " || :"),
+        "status": run.replace("sha256sum -c -", "sha256sum -c --status -"),
+        "ignore-missing": run.replace("sha256sum -c -", "sha256sum -c --ignore-missing -"),
+        "no-c": run.replace("sha256sum -c -", "sha256sum -"),
+        "piped-away": run.replace(SHA_LINE, SHA_LINE + " | cat"),
+        "removed": run.replace(SHA_LINE + "\n", ""),
+        "after-unpack": run.replace(SHA_LINE + "\n", "").rstrip("\n") + "\n" + SHA_LINE + "\n",
+        "no-strict": run.replace(STRICT + "\n", ""),
+        "no-pipefail": run.replace(STRICT, "set -eu"),
+        "set-plus-e": run.replace(SHA_LINE, "set +e\n" + SHA_LINE),
+        "commented-out": run.replace(SHA_LINE, "# " + SHA_LINE),
+        "double-space-dropped": run.replace('"${SHA256}  ${file}"', '"${SHA256} ${file}"'),
+        "wrong-file": run.replace('"${SHA256}  ${file}"', '"${SHA256}  /dev/null"'),
+        "sha-from-elsewhere": run.replace(SHA_ASSIGN, 'SHA256="$(cat "$file.sha256")"'),
+    }
+    return out
+
+
+MUTANT_KEYS = sorted(_mutants("x"))
+
+
+@pytest.mark.parametrize("key", MUTANT_KEYS)
+@pytest.mark.parametrize("name,job,jobs,index,steps", INSTALLS[:1], ids=INSTALL_IDS[:1])
+def test_a_loosened_sha256sum_check_is_refused(name, job, jobs, index, steps, key):
+    step = dict(steps[index])
+    original = str(step["run"])
+    step["run"] = _mutants(original)[key]
+    assert step["run"] != original, f"mutant {key} did not change the script"
+    assert sha_check_defects(step), f"mutant {key} was accepted"
+
+
+def test_a_shell_override_is_refused():
+    step = dict(INSTALLS[0][4][INSTALLS[0][3]])
+    step["shell"] = "sh {0}"
+    assert sha_check_defects(step)
