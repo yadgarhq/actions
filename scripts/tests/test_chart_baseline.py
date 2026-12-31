@@ -4028,14 +4028,98 @@ def test_nindent_after_an_empty_key_is_not_a_join(tmp_path):
     not_refused_for_glue(run(tmp_path), "nindent")
 
 
-def test_a_trim_that_crosses_no_newline_joins_no_lines_and_is_not_refused(tmp_path):
-    """Scope, stated rather than hidden: this check is about LINES that join. Text that a
-    trim pulls up on the SAME line (`35` + `{{- .x }}` on one line) is not modelled here."""
-    text = swap(DEPLOYMENT, "{{ . }}\n", "{{ . }}  {{- .Values.suffix }}\n")
+# --- same-line trims that change a read key's value (yaadgaar 1464)
+#
+# MEASURED 2026-12-31 on helm v4.3.3, a trim that crosses no newline still removes the
+# blanks on its side and so changes the line the readers see (`x: 35`):
+#   `a: 35 {{- .Values.x }}`          renders `a: 3535`;
+#   `b: {{ .Values.x -}} # c`         renders `b: 35# c`, no longer a YAML comment;
+#   `c:   {{- .Values.x }}`           renders `c:35`, no longer a key with a value;
+#   `d: {{ .Values.x }}  {{- .Values.x }}` renders `d: 3535`;
+#   `e: {{ if true -}}   35 {{- end }}` renders `e: 35` (whitespace only);
+#   `h: 35 # n {{- .Values.x }}`      renders `h: 35 # n35`.
+# On a line a verdict reads (READ_KEYS key or `kind:`) every one is refused: the readers
+# see the line before the trim, and ADR-1898 says a shape they do not model is refused.
+
+
+def refused_for_same_line(result, label):
+    assert result.returncode == 1, (label, result.stdout)
+    assert "same-line trim" in findings_of(result), (label, result.stdout)
+
+
+def not_refused_for_same_line(result, label):
+    assert "same-line trim" not in findings_of(result), (label, result.stdout)
+
+
+SAME_LINE_VALUES = (
+    "35 {{- .Values.suffix }}",
+    "{{ . }}  {{- .Values.suffix }}",
+    "{{ . -}}  {{ .Values.suffix }}",
+    "{{ . -}} # c",
+    "{{ if true -}}   35 {{- end }}",
+    "35 # n {{- .Values.suffix }}",
+    "35 {{- if true }}{{- end }}",
+)
+
+
+def test_a_same_line_trim_on_a_read_key_is_refused(tmp_path):
+    """RED on origin/main: exit 0 for each. Helm renders a different value."""
+    for index, value in enumerate(SAME_LINE_VALUES):
+        root = tmp_path / f"v{index}"
+        root.mkdir()
+        block = GRACE_BLOCK.replace("{{ . }}\n", value + "\n")
+        write_chart(root, templates__deployment_yaml=swap(DEPLOYMENT, GRACE_BLOCK, block))
+        refused_for_same_line(run(root), value)
+
+
+def test_a_same_line_trim_that_eats_the_blank_after_the_colon_is_refused(tmp_path):
+    block = GRACE_BLOCK.replace("terminationGracePeriodSeconds: {{ . }}", "terminationGracePeriodSeconds:   {{- . }}")
+    write_chart(tmp_path, templates__deployment_yaml=swap(DEPLOYMENT, GRACE_BLOCK, block))
+    refused_for_same_line(run(tmp_path), "colon")
+
+
+def test_a_same_line_trim_on_a_sequence_item_key_is_refused(tmp_path):
+    text = swap(
+        DEPLOYMENT,
+        "        - maxSkew: {{ .Values.topologySpread.maxSkew }}",
+        "        - maxSkew: {{ .Values.topologySpread.maxSkew }} {{- .Values.suffix }}",
+    )
     write_chart(tmp_path, templates__deployment_yaml=text)
-    not_refused_for_glue(run(tmp_path), "same line")
-    root = tmp_path / "right"
+    refused_for_same_line(run(tmp_path), "sequence item")
+
+
+def test_a_same_line_trim_on_a_kind_line_is_refused(tmp_path):
+    text = "kind: NetworkPolicy # one {{- .Values.suffix }}\nmetadata:\n  name: x\n"
+    write_chart(tmp_path, templates__networkpolicy_yaml=text)
+    for part in (BASELINE, POLICY):
+        refused_for_same_line(run(tmp_path, part=part), part)
+
+
+def test_a_same_line_trim_on_a_line_no_verdict_reads_is_not_refused(tmp_path):
+    """The green beside the reds: prose keys carry trims in the estate, and a trim that
+    has no blank to remove changes nothing."""
+    text = swap(
+        DEPLOYMENT,
+        "      containers:\n",
+        "      optimisation: x {{- .Values.suffix }}\n      containers:\n",
+    )
+    write_chart(tmp_path, templates__deployment_yaml=text)
+    not_refused_for_same_line(run(tmp_path), "prose key")
+    root = tmp_path / "adjacent"
     root.mkdir()
-    text = swap(DEPLOYMENT, "{{ . }}\n", "{{ . -}}  {{ .Values.suffix }}\n")
-    write_chart(root, templates__deployment_yaml=text)
-    not_refused_for_glue(run(root), "same line, right trim")
+    block = GRACE_BLOCK.replace("{{ . }}\n", "{{ . }}{{- .Values.suffix }}\n")
+    write_chart(root, templates__deployment_yaml=swap(DEPLOYMENT, GRACE_BLOCK, block))
+    not_refused_for_same_line(run(root), "nothing to trim")
+    root = tmp_path / "after"
+    root.mkdir()
+    block = GRACE_BLOCK.replace("{{ . }}\n", "{{ . -}}# c\n")
+    write_chart(root, templates__deployment_yaml=swap(DEPLOYMENT, GRACE_BLOCK, block))
+    not_refused_for_same_line(run(root), "nothing after the trim")
+
+
+def test_a_trim_that_crosses_no_newline_but_trims_no_blank_is_not_refused(tmp_path):
+    """The estate's own shape stays green: no trim on the grace line at all."""
+    write_chart(tmp_path)
+    result = run(tmp_path)
+    not_refused_for_same_line(result, "baseline")
+    assert result.returncode == 0, result.stdout
