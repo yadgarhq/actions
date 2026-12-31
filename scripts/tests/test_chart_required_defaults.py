@@ -189,7 +189,8 @@ def test_an_unclosed_action_is_refused_not_skipped():
 
 
 def schema_paths(schema):
-    found, refused = gate.schema_required(schema)
+    found, patterned, refused = gate.schema_required(schema)
+    assert patterned == []
     return sorted(found), refused
 
 
@@ -1618,3 +1619,113 @@ def test_a_values_shape_helm_refuses_is_refused_with_its_line(tmp_path, values, 
     result = run(tmp_path)
     assert result.returncode == 1 and "UNMODELLED_VALUES" in result.stdout, result.stdout
     assert named in result.stdout, result.stdout
+
+
+# ------------------------------------------- `required` under patternProperties
+# yaadgaar 1394 (ADR-1660 registry shape, recall chart/values.schema.json): a
+# `required` under `patternProperties` gates `<parent>.<name>.<key>` for every
+# values.yaml name that matches the pattern, judged as a named key would be. A
+# name that does not match is not judged. A parent the scan cannot list is red.
+
+PROVIDER_PATTERN = "^[a-z][a-z0-9-]{0,31}$"
+
+
+def providers_schema(pattern=PROVIDER_PATTERN):
+    return {
+        "properties": {
+            "providers": {
+                "patternProperties": {
+                    pattern: {
+                        "required": ["requestTimeoutSeconds", "tls"],
+                        "properties": {"tls": {"required": ["enabled"]}},
+                    }
+                }
+            }
+        }
+    }
+
+
+def test_a_pattern_required_key_with_a_default_is_red_by_name(tmp_path):
+    chart(tmp_path, "providers:\n  s3:\n    requestTimeoutSeconds: 30\n    tls:\n      enabled: true\n", schema=providers_schema())
+    result = run(tmp_path)
+    assert result.returncode == 1, result.stdout
+    assert "UNMODELLED_SCHEMA" not in result.stdout, result.stdout
+    assert "NEW_DEFAULT: `providers.s3.requestTimeoutSeconds` (b)" in result.stdout, result.stdout
+    assert "NEW_DEFAULT: `providers.s3.tls.enabled` (b,c)" in result.stdout, result.stdout
+
+
+def test_a_pattern_required_key_absent_or_null_is_green(tmp_path):
+    chart(tmp_path, "providers:\n  s3:\n    region: x\n  gcs:\n    requestTimeoutSeconds:\n", schema=providers_schema())
+    result = run(tmp_path)
+    assert result.returncode == 0, result.stdout
+    assert "UNMODELLED_SCHEMA" not in result.stdout
+
+
+def test_a_name_that_does_not_match_the_pattern_is_not_judged(tmp_path):
+    chart(tmp_path, "providers:\n  S3_Bad:\n    requestTimeoutSeconds: 30\n", schema=providers_schema())
+    assert run(tmp_path).returncode == 0
+
+
+def test_a_pattern_is_searched_not_anchored(tmp_path):
+    chart(tmp_path, "providers:\n  xs3x:\n    requestTimeoutSeconds: 30\n", schema=providers_schema("s3"))
+    result = run(tmp_path)
+    assert result.returncode == 1 and "`providers.xs3x.requestTimeoutSeconds`" in result.stdout, result.stdout
+
+
+def test_a_named_property_and_a_pattern_both_gate(tmp_path):
+    schema = providers_schema()
+    schema["properties"]["providers"]["properties"] = {"memory": {"required": ["limit"]}}
+    chart(tmp_path, "providers:\n  memory:\n    limit: 1\n    requestTimeoutSeconds: 2\n", schema=schema)
+    result = run(tmp_path)
+    assert result.returncode == 1
+    assert "`providers.memory.limit`" in result.stdout and "`providers.memory.requestTimeoutSeconds`" in result.stdout, result.stdout
+
+
+def test_a_pattern_required_default_can_be_baselined(tmp_path):
+    baseline = "providers.s3.requestTimeoutSeconds  # ADR-1140 R-a: x\n"
+    chart(tmp_path, "providers:\n  s3:\n    requestTimeoutSeconds: 30\n", schema=providers_schema(), baseline=baseline)
+    result = run(tmp_path)
+    assert result.returncode == 0, result.stdout
+
+
+def test_a_pattern_parent_the_scan_cannot_list_is_refused_not_skipped(tmp_path):
+    chart(tmp_path, "providers: {s3: {requestTimeoutSeconds: 30}}\n", schema=providers_schema())
+    result = run(tmp_path)
+    assert result.returncode == 1 and "UNMODELLED_VALUES" in result.stdout and "providers" in result.stdout, result.stdout
+
+
+def test_a_pattern_parent_that_is_a_sequence_is_refused(tmp_path):
+    chart(tmp_path, "providers:\n  - s3\n", schema=providers_schema())
+    result = run(tmp_path)
+    assert result.returncode == 1 and "UNMODELLED_VALUES" in result.stdout, result.stdout
+
+
+@pytest.mark.parametrize("pattern", ["(?i)^s3$", "^(?<n>s3)$", "\\A[a-z]+\\Z", "(unclosed", "^\\p{L}+$"])
+def test_a_pattern_python_and_ecma_may_read_differently_is_refused(tmp_path, pattern):
+    chart(tmp_path, "providers:\n  s3:\n    requestTimeoutSeconds: 30\n", schema=providers_schema(pattern))
+    result = run(tmp_path)
+    assert result.returncode == 1 and "UNMODELLED_SCHEMA" in result.stdout and "patternProperties" in result.stdout, result.stdout
+
+
+def test_a_required_under_a_combinator_inside_a_pattern_is_still_refused():
+    schema = {"properties": {"p": {"patternProperties": {"^a$": {"anyOf": [{"required": ["x"]}]}}}}}
+    found, patterned, refused = gate.schema_required(schema)
+    assert found == set() and patterned == [] and len(refused) == 1 and "anyOf" in refused[0]
+
+
+def test_a_pattern_required_under_an_if_gates_nothing():
+    schema = {"properties": {"p": {"if": {"patternProperties": {"^a$": {"required": ["x"]}}}}}}
+    assert gate.schema_required(schema) == (set(), [], [])
+
+
+def test_schema_required_reports_a_pattern_path_apart_from_the_dotted_set():
+    found, patterned, refused = gate.schema_required(providers_schema())
+    assert found == set() and refused == []
+    assert sorted(len(p) for p in patterned) == [3, 3, 4]
+
+
+def test_a_pattern_required_key_below_a_nested_pattern(tmp_path):
+    schema = {"patternProperties": {"^a$": {"patternProperties": {"^b+$": {"required": ["k"]}}}}}
+    chart(tmp_path, "a:\n  bb:\n    k: 1\n  c:\n    k: 1\n", schema=schema)
+    result = run(tmp_path)
+    assert result.returncode == 1 and "`a.bb.k`" in result.stdout and "`a.c.k`" not in result.stdout, result.stdout
