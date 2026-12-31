@@ -493,6 +493,73 @@ def test_the_automount_key_is_judged_through_values_too(tmp_path):
         assert result.returncode == expected, result.stdout
 
 
+# Helm reads a bool only in its exact YAML 1.1 spellings (yaadgaar 614, HELM_TRUTH
+# below): `oFF` is a string, `0` a float, `""` a string, `null` null. A gate that
+# case-folds or accepts 0, "" or null as false passes a value the API server refuses
+# by type, or one that drops the field and takes the default `true`.
+AUTOMOUNT_FALSE_SPELLINGS = [
+    "false", "False", "FALSE", "off", "Off", "OFF", "no", "No", "NO",
+]
+AUTOMOUNT_NOT_A_BOOLEAN_FALSE = [
+    "oFF", "fAlse", "nO", "fALSE", "OfF", "n", "N", "0", "00", "0.0", '""', "''", "null",
+    "Null", "~", '"false"', "'false'", "y", "tRUE", "true", "True", "on", "yes", "1",
+]
+
+
+def automount_root(tmp_path, name, spelling, through_values):
+    root = tmp_path / name
+    root.mkdir()
+    if through_values:
+        write_chart(
+            root,
+            templates__deployment_yaml=swap(
+                DEPLOYMENT,
+                "automountServiceAccountToken: false",
+                "automountServiceAccountToken: {{ .Values.automount }}",
+            ),
+            values_yaml=VALUES + f"automount: {spelling}\n",
+        )
+    else:
+        write_chart(
+            root,
+            templates__deployment_yaml=swap(
+                DEPLOYMENT,
+                "automountServiceAccountToken: false",
+                f"automountServiceAccountToken: {spelling}",
+            ),
+        )
+    return root
+
+
+def test_automount_accepts_only_the_exact_yaml_false_spellings(tmp_path):
+    for index, spelling in enumerate(AUTOMOUNT_FALSE_SPELLINGS):
+        for through_values in (False, True):
+            root = automount_root(tmp_path, f"{index}-{through_values}", spelling, through_values)
+            result = run(root)
+            assert result.returncode == 0, (spelling, through_values, result.stdout)
+
+
+def test_automount_refuses_every_value_that_is_not_an_exact_yaml_false(tmp_path):
+    """RED on the shipped gate: `oFF`, `0`, `""`, `null` and `~` passed `is False`."""
+    for index, spelling in enumerate(AUTOMOUNT_NOT_A_BOOLEAN_FALSE):
+        for through_values in (False, True):
+            root = automount_root(tmp_path, f"{index}-{through_values}", spelling, through_values)
+            result = run(root)
+            assert result.returncode == 1, (spelling, through_values, result.stdout)
+            assert "`automountServiceAccountToken`" in result.stdout, (spelling, result.stdout)
+
+
+def test_as_boolean_reads_only_exact_yaml_spellings():
+    gate = gate_module()
+    for spelling in AUTOMOUNT_FALSE_SPELLINGS:
+        assert gate.as_boolean(spelling) is False, spelling
+    for spelling in ("true", "True", "TRUE", "on", "On", "ON", "yes", "Yes", "YES"):
+        assert gate.as_boolean(spelling) is True, spelling
+    for spelling in ("oFF", "fAlse", "tRUE", "0", "1", '""', "''", "null", "~", "", "nO", "oN", "n", "N", "y", "Y"):
+        assert gate.as_boolean(spelling) is None, spelling
+    assert gate.as_boolean(None) is None
+
+
 # --------------------------------------------------------- the topology spread
 
 
