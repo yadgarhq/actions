@@ -148,7 +148,13 @@ define's own callers are judged instead. Every
 file under `templates/` is scanned whatever its suffix, as helm parses them all; a
 file that is not UTF-8 text is UNSCANNED_TEMPLATE.
 
-THE SCHEMA WALK follows `properties` from the root. A `required` under `if` is a
+THE SCHEMA WALK follows `properties` from the root, and `patternProperties` too
+(yaadgaar 1394): a `required` under a pattern gates `<parent>.<name>.<key>` for every
+values.yaml name at that place that the pattern finds, judged as a named key is. A
+name no pattern finds is not judged. A parent the values scan cannot list (a flow
+map, a sequence) is UNMODELLED_VALUES. A pattern that Python and ECMA 262 may read
+differently (inline flags, named groups, the escapes A, Z and p) is UNMODELLED_SCHEMA.
+A `required` under `if` is a
 condition, and one under `items`, `prefixItems` or `contains` speaks of array
 elements, which have no dotted path; neither gates a key. A `required` under any
 other keyword (`allOf`, `anyOf`, `oneOf`, `then`, `else`, `not`,
@@ -941,40 +947,75 @@ def calls(pipeline: list, resolver: Resolver):
 
 
 def schema_required(schema) -> tuple:
-    """(dotted paths a schema `required`s unconditionally, refusals)."""
-    found, refused = set(), []
-    walk(schema, [], None, found, refused)
-    return found, refused
+    """(dotted paths a schema `required`s unconditionally, patterned paths, refusals).
+
+    A patterned path is a tuple of segments: a str is a literal name, a compiled
+    pattern is a `patternProperties` key that matches every values.yaml name it
+    finds there (yaadgaar 1394, `expand_patterned`).
+    """
+    found, patterned, refused = set(), [], []
+    walk(schema, [], None, found, refused, patterned)
+    return found, patterned, refused
 
 
-def walk(node, path: list, context, found: set, refused: list) -> None:
+# Python `re` reads these differently from ECMA 262, which JSON Schema patterns use:
+# inline flag groups, named groups `(?<n>`, `\A` and `\Z`, and `\p{..}` classes.
+# A pattern that holds one is refused rather than judged on a guess.
+PATTERN_DIALECT = re.compile(r"\(\?[aiLmsux-]|\(\?<[A-Za-z]|\\[AZpP]")
+
+
+def compile_pattern(pattern):
+    """The compiled pattern, or a refusal string. ASCII classes, as ECMA `\\d` and `\\w`."""
+    if not isinstance(pattern, str) or PATTERN_DIALECT.search(pattern):
+        return None, f"the pattern {pattern!r} may read differently in Python and ECMA 262"
+    try:
+        return re.compile(pattern, re.ASCII), None
+    except re.error as error:
+        return None, f"the pattern {pattern!r} does not compile ({error})"
+
+
+def walk(node, path: list, context, found: set, refused: list, patterned: list) -> None:
     """Every keyword is either modelled here or refused: an unread keyword can carry a `required`."""
     if not isinstance(node, dict):
         return
-    where = ".".join(path) or "the root"
+    where = ".".join(str(part) if isinstance(part, str) else part.pattern for part in path) or "the root"
     inherit = lambda word: context if context in ("array", "if") else word
     for key, value in node.items():
         if key == "properties" and isinstance(value, dict):
             for name, sub in value.items():
-                walk(sub, path + [name], context, found, refused)
+                walk(sub, path + [name], context, found, refused, patterned)
+        elif key == "patternProperties" and isinstance(value, dict):
+            # The sub-schema judges every name the pattern matches, so a `required`
+            # in it gates `<path>.<name>.<key>`, and the context passes through.
+            for pattern, sub in value.items():
+                compiled, problem = compile_pattern(pattern)
+                if compiled is None:
+                    refused.append(f"`patternProperties` at {where}: {problem}")
+                else:
+                    walk(sub, path + [compiled], context, found, refused, patterned)
         elif key == "required" and isinstance(value, list):
             if context is None:
-                found.update(".".join(path + [str(name)]) for name in value)
+                for name in value:
+                    full = path + [str(name)]
+                    if all(isinstance(part, str) for part in full):
+                        found.add(".".join(full))
+                    else:
+                        patterned.append(tuple(full))
             elif context not in ("array", "if"):
                 refused.append(f"`required` under `{context}` at {where}")
         elif key in ARRAY_KEYWORDS:
             for sub in value if isinstance(value, list) else [value]:
-                walk(sub, path, "array", found, refused)
+                walk(sub, path, "array", found, refused, patterned)
         elif key == "if":
-            walk(value, path, inherit("if"), found, refused)
+            walk(value, path, inherit("if"), found, refused, patterned)
         elif key in SUBSCHEMA_KEYWORDS:
-            walk(value, path, inherit(key), found, refused)
+            walk(value, path, inherit(key), found, refused, patterned)
         elif key in LIST_KEYWORDS and isinstance(value, list):
             for sub in value:
-                walk(sub, path, inherit(key), found, refused)
+                walk(sub, path, inherit(key), found, refused, patterned)
         elif key in MAP_KEYWORDS and isinstance(value, dict):
             for sub in value.values():
-                walk(sub, path, inherit(key), found, refused)
+                walk(sub, path, inherit(key), found, refused, patterned)
         elif key in ANNOTATION_KEYWORDS:
             continue
         else:
@@ -1037,6 +1078,50 @@ def is_default(values: Values, path: str, template_required: bool, sequences: se
         if ancestor in values.scalars:
             return False
     return False
+
+
+def child_names(values: Values, sequences: set, prefix: str) -> set:
+    """The names directly under `prefix` in values.yaml. Raises Refusal when the scan cannot list them."""
+    for node in ([*ancestors(prefix), prefix] if prefix else []):
+        if values.scalars.get(node) is NOT_MODELLED or node in sequences:
+            raise Refusal(f"`{prefix}` is, or sits below, `{node}`, a value the values.yaml scan does not read")
+    head = prefix + "." if prefix else ""
+    names = set()
+    for table in (values.scalars, values.nulls, values.mappings):
+        for path in table:
+            if path.startswith(head) and path != prefix:
+                names.add(path[len(head):].split(".", 1)[0])
+    return names
+
+
+def expand_patterned(values: Values, sequences: set, segments: tuple) -> tuple:
+    """(dotted keys, refusals) a schema `required` under `patternProperties` gates in values.yaml.
+
+    Each pattern segment stands for every values.yaml name at that place that the
+    pattern finds (JSON Schema patterns are searched, not anchored). A name no
+    pattern matches is not judged; a place the scan cannot list is a refusal.
+    """
+    problems, partial = [], [""]
+    for segment in segments:
+        following = []
+        for prefix in partial:
+            if isinstance(segment, str):
+                following.append(f"{prefix}.{segment}" if prefix else segment)
+                continue
+            try:
+                names = child_names(values, sequences, prefix)
+            except Refusal as error:
+                problems.append(f"a `patternProperties` key cannot be matched: {error}")
+                continue
+            for name in sorted(names):
+                if not segment.search(name):
+                    continue
+                if not SEGMENT.match(name):
+                    problems.append(f"`{prefix}` holds the key `{name}`, which matches `{segment.pattern}` but is not a plain path segment this gate can name")
+                    continue
+                following.append(f"{prefix}.{name}" if prefix else name)
+        partial = following
+    return partial, problems
 
 
 def tpl_refusals(values: Values, tpl_paths: list) -> list:
@@ -1321,7 +1406,7 @@ def judge(chart: Path, root: Path, knobs: dict) -> Verdict:
         except ValueError as error:
             verdict.errors.append(f"UNMODELLED_SCHEMA: {where}/values.schema.json is not JSON: {error}")
             schema = {}
-        found, refused = schema_required(schema)
+        found, patterned, refused = schema_required(schema)
         for key in found:
             gated.setdefault(key, set()).add("b")
         verdict.errors += [f"UNMODELLED_SCHEMA: {where}/values.schema.json: {problem}" for problem in refused]
@@ -1338,6 +1423,12 @@ def judge(chart: Path, root: Path, knobs: dict) -> Verdict:
     for key in found:
         gated.setdefault(key, set()).add("c")
     verdict.errors += [f"UNMODELLED_VALUES: {where}/values.yaml: {problem}" for problem in refused]
+    if schema_file.is_file():
+        for segments in patterned:
+            expanded, problems = expand_patterned(values, sequences, segments)
+            verdict.errors += [f"UNMODELLED_VALUES: {where}/values.yaml: {problem}" for problem in problems]
+            for key in expanded:
+                gated.setdefault(key, set()).add("b")
 
     verdict.gated = gated
     for key in sorted(gated):
