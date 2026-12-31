@@ -210,6 +210,7 @@ from __future__ import annotations
 import argparse
 import re
 import sys
+from bisect import bisect_left
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -1241,6 +1242,234 @@ def template_refusal(text: str) -> str:
     return ""
 
 
+# A GO TEMPLATE COMMENT SPANS LINES (yaadgaar 1462). MEASURED 2026-12-31 on helm v4.3.3;
+# the table is in `scripts/tests/test_chart_baseline.py`. Helm lexes a comment from
+# `{{/*` to the FIRST `*/` and renders nothing for it, so a key, a `kind:` or a block
+# action on a line INSIDE one is not rendered. The accepted spellings are narrow: the
+# opener is `{{/*` or `{{-` plus ONE of space/tab/CR/LF plus `/*`, the closer is `*/}}`
+# or `*/` plus ONE of space/tab/CR/LF plus `-}}`. Every other spelling is a parse error.
+# A `-` marker trims ALL whitespace on its side, newlines included, so the lines either
+# side of it JOIN. A `{{/*` inside a quoted or raw literal in an action is text.
+COMMENT_OPEN = re.compile(r"\{\{(?:-[ \t\r\n])?/\*")
+COMMENT_CLOSE = re.compile(r"\*/(?:[ \t\r\n]-)?\}\}")
+COMMENT_TRIM_BLANKS = " \t\r\n"
+COMMENT_BLOCK_WORDS = BLOCK_OPENERS | {"else", "end"}
+
+
+@dataclass(frozen=True)
+class CommentFree:
+    """A template with its `{{/* */}}` comments removed as Helm removes them.
+
+    `origin[i]` is the line of the ORIGINAL text that line `i` of `text` starts on, so a
+    finding still cites the line a person sees. `reason` is non-empty when the template
+    cannot be read: `text` is then the original, and no verdict may use it.
+    """
+
+    text: str
+    origin: tuple = ()
+    reason: str = ""
+
+    def lineno(self, index: int) -> int:
+        if not self.origin:
+            return index + 1
+        return self.origin[min(index, len(self.origin) - 1)]
+
+
+UNREADABLE_LITERAL = (
+    "a quoted or raw literal inside a `{{ }}` action that never closes, so this gate "
+    "cannot tell where the action ends"
+)
+
+
+def action_end(text: str, index: int):
+    """`(index after the closing "}}", "")` for the action that opens before `index`,
+    or `(-1, reason)`. Literals are skipped whole, so `{{ "}}" }}` ends at its own end.
+    """
+    size = len(text)
+    while index < size:
+        char = text[index]
+        if text.startswith("}}", index):
+            return index + 2, ""
+        if text.startswith("/*", index):
+            return -1, "a `/*` that is not a valid comment spelling, which Helm refuses to parse"
+        if char in "\"'":
+            index += 1
+            while index < size and text[index] != char:
+                if text[index] == "\n" or (text[index] == "\\" and text[index + 1 : index + 2] in ("\n", "")):
+                    return -1, UNREADABLE_LITERAL
+                index += 2 if text[index] == "\\" else 1
+            if index >= size:
+                return -1, UNREADABLE_LITERAL
+        elif char == "`":
+            index = text.find("`", index + 1)
+            if index < 0:
+                return -1, UNREADABLE_LITERAL
+        index += 1
+    return -1, "a `{{ }}` action that never closes"
+
+
+# THE KEYS A VERDICT READS (yaadgaar 1462). A key or `kind:` line inside a comment that
+# the per-line readers took for rendered, and that carries one of these names, could
+# have satisfied a check. The comment is stripped before the read, so such a line is
+# dropped, and ADR-1898 says a dropped shape is refused. A key line with any other
+# name (prose such as `optimisation:` in a block comment, which the estate carries)
+# changes no verdict, so it is stripped without a refusal.
+READ_KEYS = frozenset(
+    {
+        "terminationGracePeriodSeconds",
+        "serviceAccountName",
+        "automountServiceAccountToken",
+        "topologySpreadConstraints",
+        "maxSkew",
+        "topologyKey",
+        "whenUnsatisfiable",
+        "preStop",
+        "sleep",
+        "seconds",
+    }
+)
+
+
+def consequential_line(line: str) -> bool:
+    """Would the per-line readers take this raw line for a key or `kind:` a verdict reads?"""
+    if line.lstrip().startswith("#"):
+        return False
+    trimmed = line.rstrip()
+    if KIND_LINE.match(trimmed) or INDENTED_DEPLOYMENT_LINE.match(trimmed):
+        return True
+    key = KEY_LINE.match(SEQUENCE_ITEM.sub(r"\g<indent>  ", line))
+    if key is None or key.group("key") not in READ_KEYS:
+        return False
+    rest = key.group("rest")
+    return not rest or rest.startswith((" ", "\t"))
+
+
+def unbalanced_block_word(body: str) -> str:
+    """The first block action in a comment body that does not pair up inside it, or ""."""
+    depth = 0
+    for action in TEMPLATE_ACTION.finditer(body):
+        word = action.group("word")
+        if word in BLOCK_OPENERS:
+            depth += 1
+        elif word in ("else", "end"):
+            if depth == 0:
+                return word
+            depth -= word == "end"
+    return "if" if depth else ""
+
+
+def comment_refusal(text: str, lines: list, opener, close: int, closer, balance: bool) -> str:
+    """Why this comment is refused rather than only stripped (ADR-1898), or "".
+
+    Stripping is what Helm does, so the line readers stop taking the comment's lines for
+    rendered ones. The shapes they matched and no longer do are refused when a verdict
+    could have rested on them: a read key or a `kind:` line inside the comment or glued
+    by a `-}}` trim onto the line before it, and, where actions are read, a block action
+    that does not pair up inside the comment.
+    """
+    if balance:
+        word = unbalanced_block_word(text[opener.end() : close])
+        if word:
+            return (
+                f"a `{{{{/* */}}}}` comment holding a `{{{{ {word} }}}}` action that "
+                f"does not pair up inside it, which Helm does not run and a line reader "
+                f"would"
+            )
+    first = text.count("\n", 0, opener.start())
+    last = text.count("\n", 0, close)
+    for number in range(first + 1, last + 1):
+        if consequential_line(lines[number]):
+            return (
+                f"a `{{{{/* */}}}}` comment holding line {number + 1} "
+                f"({lines[number].strip()!r}), which a line reader takes for a key or a "
+                f"`kind:` a verdict reads and Helm does not render"
+            )
+    return ""
+
+
+def glued_refusal(text: str, lines: list, closer, after: int) -> str:
+    """Why a `-}}` trim that glues a line onto the one before it is refused, or ""."""
+    number = text.count("\n", 0, after)
+    if "\n" in text[closer.end() : after] and consequential_line(lines[number]):
+        return (
+            f"a `{{{{/* */}}}}` comment whose `-}}}}` trim glues line {number + 1} "
+            f"({lines[number].strip()!r}) onto the line before it, so Helm renders it "
+            f"inside that line"
+        )
+    return ""
+
+
+def strip_template_comments(text: str, balance: bool = False) -> CommentFree:
+    """`text` with every `{{/* */}}` comment cut out and its trim markers applied, as Helm
+    does (yaadgaar 1462). Walks the template as Go's lexer does: a `{{` opens an action, a
+    literal inside it hides a `}}` or a `{{/*`, and a comment runs to the FIRST `*/`.
+    """
+    lines = text.split("\n")
+    pieces: list = []
+    position = 0
+    while True:
+        start = text.find("{{", position)
+        if start < 0:
+            pieces.append([position, len(text)])
+            break
+        pieces.append([position, start])
+        opener = COMMENT_OPEN.match(text, start)
+        if opener is None:
+            end, reason = action_end(text, start + 2)
+            if end < 0:
+                return CommentFree(text, (), reason)
+            pieces.append([start, end])
+            position = end
+            continue
+        close = text.find("*/", opener.end())
+        closer = COMMENT_CLOSE.match(text, close) if close >= 0 else None
+        if closer is None:
+            return CommentFree(
+                text, (), "a `{{/*` comment with no valid close, which Helm refuses to parse"
+            )
+        reason = comment_refusal(text, lines, opener, close, closer, balance)
+        position = closer.end()
+        if opener.group(0)[2:3] == "-":
+            trim_before(pieces, text)
+        if closer.group(0)[2:3] != "}":
+            while position < len(text) and text[position] in COMMENT_TRIM_BLANKS:
+                position += 1
+            reason = reason or glued_refusal(text, lines, closer, position)
+        if reason:
+            return CommentFree(text, (), reason)
+    newlines = [i for i, char in enumerate(text) if char == "\n"]
+    pieces = [piece for piece in pieces if piece[1] > piece[0]]
+    origin = [bisect_left(newlines, pieces[0][0]) + 1 if pieces else 1]
+    for first, last in pieces:
+        for at in range(first, last):
+            if text[at] == "\n":
+                origin.append(bisect_left(newlines, at + 1) + 1)
+    return CommentFree("".join(text[a:b] for a, b in pieces), tuple(origin))
+
+
+def trim_before(pieces: list, text: str) -> None:
+    """Drop the whitespace Helm's `{{-` removes from what came before it."""
+    while pieces:
+        start, end = pieces[-1]
+        while end > start and text[end - 1] in COMMENT_TRIM_BLANKS:
+            end -= 1
+        pieces[-1][1] = end
+        if end > start:
+            return
+        pieces.pop()
+
+
+def read_template(text: str, balance: bool = False) -> CommentFree:
+    """The one door every per-line template reader goes through (yaadgaar 623, 1462).
+
+    `balance` is set by the reader that tracks `{{ if }}`/`{{ end }}`, `scan_template`.
+    """
+    refusal = template_refusal(text)
+    if refusal:
+        return CommentFree(text, (), refusal)
+    return strip_template_comments(text, balance)
+
+
 def scan_template(text: str) -> Template:
     """Read a Go-templated manifest: where each key sits, and under which guards.
 
@@ -1254,15 +1483,16 @@ def scan_template(text: str) -> Template:
     the item 5 fail-open was built on, and `prestop_sleep` reads the handler's own
     structure instead. Neither is kept as an unread field.
     """
-    refusal = template_refusal(text)
-    if refusal:
-        return Template({}, False, (), refusal)
+    parsed = read_template(text, balance=True)
+    if parsed.reason:
+        return Template({}, False, (), parsed.reason)
     keys: dict = {}
     ordered: list = []
     stack: list = []
     balanced = True
 
-    for lineno, line in enumerate(text.splitlines(), 1):
+    for index, line in enumerate(parsed.text.splitlines()):
+        lineno = parsed.lineno(index)
         for action in TEMPLATE_ACTION.finditer(line):
             word = action.group("word")
             if word in BLOCK_OPENERS:
@@ -1677,6 +1907,25 @@ def read(path: Path) -> str:
         return ""
 
 
+def unreadable_templates(templates: Path) -> list:
+    """`(path, reason)` for each template file the per-line readers cannot read
+    (yaadgaar 623, 1462): the nine line breaks, a Unicode space in an action, a comment
+    or a literal this gate does not model. `declared_kinds` and `unattributed_deployments`
+    read the text `read_template` gives, which is the original for such a file, so
+    `judge_chart` refuses the chart before it uses either answer.
+    """
+    found: list = []
+    if not templates.is_dir():
+        return found
+    for path in sorted(templates.rglob("*")):
+        if not path.is_file() or path.suffix not in (".yaml", ".yml"):
+            continue
+        reason = read_template(read(path)).reason
+        if reason:
+            found.append((path, reason))
+    return found
+
+
 def declared_kinds(templates: Path) -> dict:
     """Which template FILE under `templates/` declares each `kind:`, by kind.
 
@@ -1690,7 +1939,7 @@ def declared_kinds(templates: Path) -> dict:
     for path in sorted(templates.rglob("*")):
         if not path.is_file() or path.suffix not in (".yaml", ".yml"):
             continue
-        for line in read(path).splitlines():
+        for line in read_template(read(path)).text.splitlines():
             if line.lstrip().startswith("#"):
                 continue
             kind = KIND_LINE.match(line.rstrip())
@@ -1720,7 +1969,7 @@ def unattributed_deployments(templates: Path) -> list:
         if not path.is_file() or path.suffix not in (".yaml", ".yml"):
             continue
         documents: list = [[]]
-        for line in read(path).splitlines():
+        for line in read_template(read(path)).text.splitlines():
             if line.lstrip().startswith("#"):
                 continue
             if line.startswith("---"):
@@ -2180,6 +2429,22 @@ def judge_chart(chart: Path, root: Path, part: Part) -> Verdict:
     """
     relative = chart.relative_to(root).as_posix() or "."
     verdict = Verdict(chart=relative, judged=False)
+
+    unreadable = unreadable_templates(chart / "templates")
+    if unreadable:
+        verdict.judged = True
+        for path, reason in unreadable:
+            verdict.findings.append(
+                Finding(
+                    relative,
+                    "template",
+                    f"{path.relative_to(root).as_posix()} carries {reason}, so this gate "
+                    f"cannot tell which lines Helm renders. The chart is refused rather "
+                    f"than passed.",
+                )
+            )
+        verdict.assertions += 1
+        return verdict
 
     kinds = declared_kinds(chart / "templates")
     declarers = kinds.get("Deployment", [])
