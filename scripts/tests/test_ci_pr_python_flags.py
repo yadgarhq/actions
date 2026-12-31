@@ -1,6 +1,6 @@
-"""Yaadgaar 653, 655 and 656. Every Python call that `ci-pr.yaml`,
-`ci-release.yaml`, `seed-declaration.yaml` and `sweep.yaml` run is spelled
-`python3 -E -s` (a script) or `python3 -I -m` (a module). No `shell:` in them
+"""Yaadgaar 653, 655, 656, 662 and 663. Every Python call that every workflow
+under `.github/workflows/` runs is spelled `python3 -E -s` (a script),
+`python3 -I -m` (a module) or `python3 -I -c` (an inline string). No `shell:` in them
 names Python, and nothing in them sets a
 `PYTHON*` variable. NOT_YET names the workflows not scanned yet.
 
@@ -17,9 +17,10 @@ ONE SPELLING PER KIND OF RUN. The scan matches an interpreter by name, by path
 or through a variable (see PYTHON below). It accepts `python3 -E -s <script>`,
 and `python3 -I -m <module>` for a module run (ADR-1164): with `-m` the cwd is
 first on `sys.path`, which `-E -s` leaves open and `-I` closes.
-`python3 -I -c` is as safe as `-I -m`, so refusing it is a choice, not a safety
-need: no scanned file has a `-c` site, and yaadgaar 663 decides between `jq`
-for those sites and widening FLAGS. The scan reads one line at a time, so a
+`python3 -I -c` is as safe as `-I -m`: a `-c` string has no script directory
+to lose, and `-I` keeps its behaviour as it was, so it is the third spelling
+(yaadgaar 663; the alternative, a rewrite as `jq`, would change how a body that
+is not a JSON object fails). The scan reads one line at a time, so a
 `python3` line continued by a trailing backslash with the flags on the next
 line, and extra flags after `-E -s` (`-X`, `-u`), are refused too: that fails
 closed. A call rewritten as `python` or
@@ -67,10 +68,13 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 INTERPRETER = r"(?<![\w./-])(?:[\w.~${}-]*/)*(?:python|pypy)(?:\d+(?:\.\d+)*)?t?(?![\w./-])"
 VARIABLE = r"(?i:\$\{?(?:\w*python\w*|py\d*t?|pypy\w*)(?!\w))"
 PYTHON = re.compile(f"{INTERPRETER}|{VARIABLE}")
-# Two spellings, one per kind of run (ADR-1164): a script is `python3 -E -s
-# <path>`, a module is `python3 -I -m <module>`. `-E -s -m` is refused: with
+# Three spellings, one per kind of run (ADR-1164): a script is `python3 -E -s
+# <path>`, a module is `python3 -I -m <module>`, an inline string is `python3 -I
+# -c <code>`. `-E -s -m` is refused: with
 # `-m` the cwd is first on `sys.path`, so a PR-added `pytest.py` is imported.
-FLAGS = re.compile(r"python3 (?:-E -s (?!-)|-I -m )")
+# A `-c` string never reaches a script's directory, so `-I -c` is as safe as
+# `-I -m` and keeps the call's behaviour as it was (yaadgaar 663).
+FLAGS = re.compile(r"python3 (?:-E -s (?!-)|-I -[mc] )")
 # A `shell:` that names Python runs the whole `run:` as a Python script, with no
 # flags to check, at step, job `defaults.run` or workflow `defaults.run` level.
 PYTHON_SHELL = re.compile(r"python|pypy", re.I)
@@ -89,23 +93,22 @@ SETS_PYTHON = re.compile(
 # and `cnpg-base-refresh.yaml` from its own (yaadgaar 1158).
 MIN_SITES = {
     "ci-pr.yaml": 20,
+    "base-images.yaml": 2,
     "ci-release.yaml": 4,
+    "ci-self.yaml": 2,
     "cnpg-base-refresh.yaml": 4,
     "cnpg-postgresql-image.yaml": 3,
+    "estate-runner-image.yaml": 3,
+    "fan-out.yaml": 7,
+    "repin.yaml": 6,
+    "rust-bump.yaml": 5,
     "seed-declaration.yaml": 3,
     "sweep.yaml": 10,
 }
 # The workflows not scanned yet, each with the yaadgaar task that adds it to
-# MIN_SITES. Move a file across one at a time; never add one here to make a
-# red go away.
-NOT_YET = {
-    "repin.yaml": "yaadgaar 662, a workflow_call: six calls without -E -s",
-    "base-images.yaml": "yaadgaar 663",
-    "ci-self.yaml": "yaadgaar 663",
-    "estate-runner-image.yaml": "yaadgaar 663",
-    "fan-out.yaml": "yaadgaar 663",
-    "rust-bump.yaml": "yaadgaar 663",
-}
+# MIN_SITES. Empty since yaadgaar 662 and 663. Never add one here to make a red
+# go away.
+NOT_YET = {}
 
 
 def code_lines(run):
@@ -282,11 +285,42 @@ def test_a_variable_merely_named_after_python_is_not_caught():
     ("seed-declaration.yaml", "declaration", '/scripts/tool_versions.py" "$dir/versions.yaml" >>'),
     ("seed-declaration.yaml", "declaration", "--part seed-no-ask-prompt"),
     ("seed-declaration.yaml", "declaration", "--part seed-front-matter"),
+    ("base-images.yaml", "build", "scripts/tool_versions.py versions.yaml"),
+    ("ci-self.yaml", "pytest", "scripts/tool_versions.py versions.yaml"),
+    ("estate-runner-image.yaml", "build", "scripts/tool_versions.py versions.yaml"),
+    ("estate-runner-image.yaml", "build", "scripts/scan_delta.py"),
+    ("fan-out.yaml", "fan-out", "scripts/fan_out.py mode"),
+    ("fan-out.yaml", "fan-out", "scripts/fan_out.py enumerate"),
+    ("fan-out.yaml", "fan-out", "scripts/fan_out.py check-tag"),
+    ("fan-out.yaml", "fan-out", 'scripts/fan_out.py "${args[@]}"'),
+    ("repin.yaml", "repin", "/scripts/tool_versions.py"),
+    ("repin.yaml", "repin", 'repin.py" producers'),
+    ("repin.yaml", "repin", 'repin.py" plan'),
+    ("repin.yaml", "repin", 'repin_publish.py" state'),
+    ("repin.yaml", "repin", 'repin.py" apply'),
+    ("repin.yaml", "repin", 'repin_publish.py" publish'),
+    ("rust-bump.yaml", "propagate", "scripts/rust_propagate.py mode"),
+    ("rust-bump.yaml", "propagate", 'scripts/rust_propagate.py "${args[@]}"'),
+    ("rust-bump.yaml", "upstream", "scripts/rust_release.py mode"),
+    ("rust-bump.yaml", "upstream", 'scripts/rust_release.py "${args[@]}"'),
     ("sweep.yaml", "wait", "python3 -E -s scripts/sweep.py wait"),
     ("sweep.yaml", "act", "python3 -E -s scripts/sweep.py act"),
 ])
 def test_dropping_the_flags_in_another_workflow_is_caught(name, job, needle):
     w = mutate(load(name), job, needle, "python3 -E -s ", "python3 ")
+    assert [c[0] for c in unflagged(w)] == [job]
+
+
+@pytest.mark.parametrize(("name", "job", "needle", "flags"), [
+    ("ci-self.yaml",
+     "pytest",
+     "scripts/tests/ -q",
+     "python3 -I -m "),
+    ("base-images.yaml", "build", "json.load(sys.stdin)", "python3 -I -c "),
+    ("estate-runner-image.yaml", "build", "json.load(sys.stdin)", "python3 -I -c "),
+])
+def test_dropping_the_i_flag_in_another_workflow_is_caught(name, job, needle, flags):
+    w = mutate(load(name), job, needle, flags, "python3 ")
     assert [c[0] for c in unflagged(w)] == [job]
 
 
@@ -322,6 +356,7 @@ def test_a_path_variable_or_variant_interpreter_is_caught(run):
     "python3 -E -s scripts/x.py",
     'out=$(python3 -E -s "$RUNNER_TEMP/x.py" | tee -a "$GITHUB_STEP_SUMMARY")',
     "python3 -I -m pytest scripts/tests/ -q",
+    "python3 -I -c 'import sys,json;print(json.load(sys.stdin))'",
 ])
 def test_the_one_spelling_is_still_accepted(run):
     w = one_step({"run": run})
@@ -392,8 +427,9 @@ def test_a_python_variable_in_a_container_or_service_is_caught(job):
     "python3 -E -s -m pytest scripts/tests/ -q",
     "python3 -m pytest scripts/tests/ -q",
     "python3 -I scripts/x.py",
-    "python3 -I -c 'print(1)'",
     "python3 -I -E -s -m pytest",
+    "python3 -E -s -c 'print(1)'",
+    "python3 -c 'print(1)'",
 ])
 def test_a_module_run_takes_i_and_a_script_takes_e_s(run):
     """ADR-1164 (argocd-verify#26): with `-m` the cwd is first on `sys.path`, so
