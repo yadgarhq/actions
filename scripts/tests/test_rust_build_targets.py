@@ -11,8 +11,8 @@ stays true only while three facts hold, and each one is a test below:
 
 - the musl target is still installed;
 - nothing moves cargo's DEFAULT target (`CARGO_BUILD_TARGET`, a
-  `.cargo/config` `[build] target`, `rustup default`, `rustup set
-  default-host`);
+  `.cargo/config` or `$CARGO_HOME/config.toml` `[build] target`,
+  `rustup default`, `rustup set default-host`);
 - the wasm triple is spelled exactly, as rustup knows it.
 
 The bundler the framework spike names (W3, yaadgaar 981) is NOT here yet; it
@@ -41,6 +41,11 @@ DEFAULT_MOVERS = (
     re.compile(r"\brustup\s+default\b"),
     re.compile(r"\brustup\s+set\s+default-host\b"),
     re.compile(r"\.cargo/config"),
+    # `$CARGO_HOME/config.toml` (/usr/local/cargo/config.toml) carries no
+    # `.cargo/` in its path, so it needs its own patterns.
+    re.compile(r"\bconfig\.toml\b"),
+    re.compile(r"\bCARGO_HOME\b"),
+    re.compile(r"\bcargo\s+config\b"),
     re.compile(r"--default-host\b"),
 )
 
@@ -134,6 +139,16 @@ def test_the_good_shape_passes():
         ("default target moved by a cargo config",
          GOOD + "RUN printf '[build]\\ntarget = \"x\"\\n' > /usr/local/cargo/.cargo/config.toml\n",
          ".cargo/config"),
+        ("default target moved by $CARGO_HOME/config.toml",
+         GOOD + "RUN printf '[build]\\ntarget = \"x\"\\n' > /usr/local/cargo/config.toml\n",
+         "config.toml"),
+        ("default target moved by a config.toml in a variable path",
+         GOOD + "RUN printf '[build]\\ntarget = \"x\"\\n' >> \"$CARGO_HOME/config.toml\"\n",
+         "config.toml"),
+        ("cargo home redirected to a directory with a config",
+         GOOD + "ENV CARGO_HOME=/opt/cargo-with-config\n", "CARGO_HOME"),
+        ("default target moved by `cargo config`",
+         GOOD + "RUN cargo config set build.target x\n", "cargo config"),
         ("default toolchain switched", GOOD + "RUN rustup default nightly\n", "rustup default"),
         ("default host switched",
          GOOD + f"RUN rustup set default-host {MUSL}\n", "default-host"),
