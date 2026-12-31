@@ -1478,6 +1478,9 @@ def action_refusal(text: str, lines: list, start: int, end: int) -> str:
     read key or `kind:` (glued onto what came before), or when the line it leaves is one
     and text, or the output of an action, lands on its end.
     """
+    reason = same_line_refusal(text, lines, start, end)
+    if reason:
+        return reason
     action = text[start:end]
     if TRIM_CLOSE.search(action):
         landing = end
@@ -1500,6 +1503,42 @@ def action_refusal(text: str, lines: list, start: int, end: int) -> str:
             before -= 1
         if "\n" in text[before:start] and before > 0:
             return joined_refusal(text, lines, text.count("\n", 0, before - 1), start)
+    return ""
+
+
+def same_line_refusal(text: str, lines: list, start: int, end: int) -> str:
+    """Why a trim that crosses no newline is refused (ADR-1898), or "" (yaadgaar 1464).
+
+    MEASURED 2026-12-31 on helm v4.3.3: `{{-` and `-}}` remove the blanks on their side
+    whether or not a newline is among them. `key: 35 {{- .x }}` renders `key: 35X` and
+    `key: {{ . -}} # c` renders `key: 35# c`, no longer a comment. The line readers see the
+    line before the trim, so on a read key or `kind:` line the trim is refused when it has
+    a blank to remove, wherever on the line the action sits and whatever it renders. A
+    trim that removes nothing (`{{ . }}{{- .x }}`) changes no byte and is not refused.
+    A trim that crosses a newline is the join check's, in `action_refusal`; a `{{-` that
+    has a newline among its blanks sits first on its line, which no verdict reads.
+    """
+    action = text[start:end]
+    spans = []
+    if TRIM_OPEN.match(action):
+        before = start
+        while before > 0 and text[before - 1] in COMMENT_TRIM_BLANKS:
+            before -= 1
+        if before < start:
+            spans.append((text.count("\n", 0, start), "`{{-`"))
+    if TRIM_CLOSE.search(action):
+        landing = end
+        while landing < len(text) and text[landing] in COMMENT_TRIM_BLANKS:
+            landing += 1
+        if end < landing < len(text) and "\n" not in text[end:landing]:
+            spans.append((text.count("\n", 0, end - 1), "`-}}`"))
+    for number, marker in spans:
+        if consequential_line(lines[number]):
+            return (
+                f"a `{{{{ }}}}` action whose {marker} same-line trim changes line {number + 1} "
+                f"({lines[number].strip()!r}), which a line reader takes for a key or a "
+                f"`kind:` a verdict reads, so Helm renders that line with other text"
+            )
     return ""
 
 
