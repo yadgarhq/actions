@@ -713,6 +713,10 @@ def scan_values(text: str) -> Values:
     # The indent of the key line above when it holds a plain or quoted scalar, else
     # None. Comments and blank lines do not move it (yaadgaar 670).
     scalar_indent = None
+    # The (indent, path) of the key line above when its value is empty, or of the
+    # sequence the last item belonged to: the only owner a `-` written at that same
+    # indent can continue (yaadgaar 586). Comments and blank lines do not move it.
+    sequence_owner = None
 
     for char in HELM_REFUSED_CONTROLS:
         if char in text:
@@ -758,6 +762,7 @@ def scan_values(text: str) -> Values:
         # `- x` is no error without the comment (a is the string "1 - x"), and the
         # line scan would read a as `1`. Refused, never read: ADR-1898.
         previous, scalar_indent = scalar_indent, None
+        owner_above, sequence_owner = sequence_owner, None
         if (
             previous is not None
             and indent > previous
@@ -780,6 +785,31 @@ def scan_values(text: str) -> Values:
                 return Values({}, False, f"{open_reason}: {line!r}")
             # `- k: |`: the content is measured from `k`, so `    j:` is a sibling.
             block_from = None if owner is None else indent + owner
+            if owner_above is not None and owner_above[0] == indent and (
+                len(body) == 1 or body[1] in YAML_BLANKS
+            ):
+                # A SEQUENCE AT ITS KEY'S OWN INDENT (yaadgaar 586). `a:` + `- x` is
+                # valid YAML and `a` is the sequence. The dash must not pop `a`, which
+                # read it as null, and the suppression covers only the lines deeper
+                # than the dash, so a sibling key at this indent is read.
+                scalars[owner_above[1]] = NOT_MODELLED
+                parents.update(ancestors(owner_above[1]))
+                sequence_owner = owner_above
+                suppress_from = indent + 1
+                continue
+            if stack and stack[-1][0] >= indent:
+                # A dash left of, or level with, the key above that does not own it:
+                # `a:` + `  b: 1` + `- x`, `a:` + `  - x` + `- y`. Helm refuses
+                # these ("did not find expected key", measured 2026-12-31 on helm
+                # v4.3.3 and v3.18.4). `a:` + `-x: 1` is the one valid line in this
+                # branch (the key `-x`): refused with the rest, because this scan
+                # reads every `-` line as an item. Refused, never read: ADR-1898.
+                return Values(
+                    {},
+                    False,
+                    f"a line starting with `-` that continues no key at its indent, "
+                    f"which this scanner does not model (line {number}): {line!r}",
+                )
             while stack and stack[-1][0] >= indent:
                 stack.pop()
             if stack:
@@ -821,7 +851,19 @@ def scan_values(text: str) -> Values:
         if value == "":
             stack.append((indent, key))
             opened.add(path)
+            sequence_owner = (indent, path)
             continue
+        if value[0] == "-" and (len(value) == 1 or value[1] in YAML_BLANKS):
+            # A BLOCK SEQUENCE ENTRY WHERE NONE IS ALLOWED (yaadgaar 1456). Helm
+            # refuses `a: - x`, `a: -`, `a: -<TAB>x` and `a: - # c`: "block sequence
+            # entries are not allowed in this context" (measured 2026-12-31 on helm
+            # v4.3.3 and v3.18.4). `-x`, `-1` and `--` are text or a number.
+            return Values(
+                {},
+                False,
+                f"a plain scalar that starts with a `-` sequence indicator, which Helm "
+                f"refuses (line {number}): {line!r}",
+            )
         if value[0] == "?" and (len(value) == 1 or value[1] in YAML_BLANKS):
             # A `?` INDICATOR STARTING A PLAIN SCALAR (yaadgaar 676). Helm refuses
             # `a: ? x`, `a: ?` and `a: ?<TAB>x`: "mapping keys are not allowed in this

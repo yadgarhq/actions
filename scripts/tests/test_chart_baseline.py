@@ -3128,3 +3128,150 @@ def test_the_gate_refuses_a_chart_whose_values_hold_either_shape(tmp_path):
         findings = findings_of(result)
         assert "cannot be read by this gate" in findings, (name, result.stdout)
         assert repr(text.splitlines()[-1]) in findings, (name, result.stdout)
+
+
+# TWO BLOCK SEQUENCE SHAPES (yaadgaar 1456, 586). Measured 2026-12-31 on helm v4.3.3 and
+# helm v3.18.4 (identical on every row below).
+#
+# 1456: a plain scalar value that starts with `-` and a blank or the end of the line is
+# a block sequence entry where none is allowed. `a: - x`, `a: -`, `a: -<TAB>x`,
+# `a: - # c` and `a: -  ` are all "block sequence entries are not allowed in this
+# context". `-x`, `-1`, `--` and `-<NBSP>x` are text or a number. Read before, `a`
+# became the string "- x" or "-". Refused, never read (ADR-1898).
+DASH_INDICATOR_VALUES = ["- x", "-", "-" + TAB + "x", "- # c", "-  ", "- x: y", "- - x"]
+DASH_TEXT_VALUES = {
+    "-x": "-x",
+    "-1": "-1",
+    "--": "--",
+    "-.5": "-.5",
+    "x - y": "x - y",
+    "x -": "x -",
+    '"- x"': '"- x"',
+    "'- x'": "'- x'",
+    "1 # - x": "1",
+    "- x": "- x",
+}
+
+
+def test_a_plain_scalar_that_starts_with_a_sequence_indicator_is_refused_and_named():
+    """RED before yaadgaar 1456: `a: - x` was read as the string "- x"."""
+    gate = gate_module()
+    wrong = []
+    for value in DASH_INDICATOR_VALUES:
+        line = "a: " + value
+        values = gate.scan_values("b: 1" + NL + line + NL)
+        if values.modelled or repr(line) not in values.reason or "line 2" not in values.reason:
+            wrong.append((value, values.modelled, values.reason))
+    nested = gate.scan_values("p:" + NL + "  a: - x" + NL)
+    if nested.modelled or "line 2" not in nested.reason:
+        wrong.append(("nested", nested.modelled, nested.reason))
+    assert not wrong, wrong
+
+
+def test_a_dash_that_is_text_or_a_number_is_still_read():
+    gate = gate_module()
+    wrong = []
+    for value, raw in DASH_TEXT_VALUES.items():
+        values = gate.scan_values("a: " + value + NL + "b: 1" + NL)
+        state = (values.modelled, values.raw("a"), values.raw("b"))
+        if state != (True, raw, "1"):
+            wrong.append((value, state))
+    assert not wrong, wrong
+
+
+# 586: a sequence written at its key's own indent is valid YAML and the key's value is
+# that sequence. Read before, the dash popped the key (so it was a null) and suppressed
+# every line at that indent or deeper, which dropped each sibling key after it,
+# top-level ones included. Modelled: the key is a sequence the scan does not descend
+# into (NOT_MODELLED, as for the indented form), and its siblings are read.
+SAME_INDENT_SEQUENCES = {
+    "top level, one item": ("a:" + NL + "- x" + NL + "b: 1" + NL, {"a", "b"}),
+    "top level, two items": ("a:" + NL + "- x" + NL + "- y" + NL + "b: 1" + NL, {"a", "b"}),
+    "a mapping item": ("a:" + NL + "- k: 1" + NL + "  j: 2" + NL + "b: 1" + NL, {"a", "b"}),
+    "an empty item": ("a:" + NL + "-" + NL + "b: 1" + NL, {"a", "b"}),
+    "a comment and a blank line between items": (
+        "a:" + NL + "- x" + NL + "# c" + NL + NL + "- y" + NL + "b: 1" + NL,
+        {"a", "b"},
+    ),
+    "a comment between the key and the dash": ("a:" + NL + "# c" + NL + "- x" + NL + "b: 1" + NL, {"a", "b"}),
+    "nested, siblings at both levels": (
+        "i:" + NL + "  t:" + NL + "  - s: 1" + NL + "  o: 1" + NL + "b: 1" + NL,
+        {"i.t", "i.o", "b"},
+    ),
+    "a sequence last in its parent": ("p:" + NL + "  a:" + NL + "  - x" + NL + "b: 1" + NL, {"p.a", "b"}),
+    "a continuation line of an item": ("a:" + NL + "- x" + NL + "  - y" + NL + "b: 1" + NL, {"a", "b"}),
+    "two sequences in a row": ("a:" + NL + "- x" + NL + "b:" + NL + "- y" + NL + "c: 1" + NL, {"a", "b", "c"}),
+}
+
+
+def test_a_sequence_at_its_keys_own_indent_is_modelled_and_its_siblings_are_kept():
+    """RED before yaadgaar 586: `a:` + `- x` + `b: 1` was a=null and no `b`."""
+    gate = gate_module()
+    wrong = []
+    for name, (text, paths) in SAME_INDENT_SEQUENCES.items():
+        values = gate.scan_values(text)
+        if not values.modelled or set(values.scalars) != paths or values.nulls:
+            wrong.append((name, values.modelled, sorted(values.scalars), sorted(values.nulls)))
+    assert not wrong, wrong
+    values = gate.scan_values(SAME_INDENT_SEQUENCES["nested, siblings at both levels"][0])
+    assert (values.raw("i.o"), values.raw("b")) == ("1", "1")
+    assert values.scalars["i.t"] is gate.NOT_MODELLED
+
+
+def test_a_sequence_at_its_keys_own_indent_is_not_read_as_off():
+    gate = gate_module()
+    values = gate.scan_values("a:" + NL + "- x" + NL + "b: 1" + NL)
+    assert values.truth("a") != gate.GUARD_OFF
+    assert values.truth("b") == gate.GUARD_ON
+
+
+def test_the_same_indent_sequence_agrees_with_pyyaml_on_every_scalar_leaf():
+    gate = gate_module()
+    wrong = []
+    for name, (text, _paths) in SAME_INDENT_SEQUENCES.items():
+        loaded = yaml.safe_load(text)
+        values = gate.scan_values(text)
+        for path, raw in values.scalars.items():
+            if raw is gate.NOT_MODELLED:
+                continue
+            node = loaded
+            for part in path.split("."):
+                node = node[part]
+            if str(node) != raw:
+                wrong.append((name, path, raw, node))
+        mappings, nulls = branches(loaded)
+        if (set(values.mappings), set(values.nulls)) != (mappings, nulls):
+            wrong.append((name, "structure", sorted(values.mappings), sorted(nulls)))
+    assert not wrong, wrong
+
+
+# A dash at an indent that does not continue its own key is invalid: helm 4.3.3 and
+# 3.18.4 both say "did not find expected key" (line 2). Refused, never read.
+MISPLACED_DASHES = {
+    "after a mapping entry": "a:" + NL + "  b: 1" + NL + "- x" + NL + "c: 1" + NL,
+    "after an empty nested key": "a:" + NL + "  b:" + NL + "- x" + NL + "c: 1" + NL,
+    "left of an indented sequence": "a:" + NL + "  - x" + NL + "- y" + NL + "c: 1" + NL,
+    # Valid YAML (the key `-x`), refused because the scan reads every `-` line as an item.
+    "a key that starts with a dash": "a:" + NL + "-x: 1" + NL + "c: 1" + NL,
+}
+
+
+def test_a_sequence_item_that_does_not_continue_its_key_is_refused_and_named():
+    gate = gate_module()
+    wrong = []
+    for name, text in MISPLACED_DASHES.items():
+        values = gate.scan_values(text)
+        dash = [row for row in text.splitlines() if row.startswith("-")][0]
+        if values.modelled or repr(dash) not in values.reason:
+            wrong.append((name, values.modelled, values.reason))
+    assert not wrong, wrong
+
+
+def test_the_gate_refuses_a_chart_whose_values_hold_a_dash_indicator(tmp_path):
+    root = tmp_path / "c"
+    root.mkdir()
+    write_chart(root, values_yaml=VALUES + "a: - x" + NL)
+    result = run(root)
+    assert result.returncode == 1, result.stdout
+    findings = findings_of(result)
+    assert "cannot be read by this gate" in findings and repr("a: - x") in findings, result.stdout
