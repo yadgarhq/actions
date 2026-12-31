@@ -4123,3 +4123,81 @@ def test_a_trim_that_crosses_no_newline_but_trims_no_blank_is_not_refused(tmp_pa
     result = run(tmp_path)
     not_refused_for_same_line(result, "baseline")
     assert result.returncode == 0, result.stdout
+
+
+# --- an action after the kind value on a `kind:` line (yaadgaar 1465)
+#
+# MEASURED 2026-12-31 on helm v4.3.3, with no trim at all:
+#   `kind: Deployment {{ .Values.x }}` with x="" renders `kind: Deployment `, a Deployment;
+#   `kind: Deployment{{ .Values.y }}` with y="" renders `kind: Deployment`, a Deployment;
+#   `kind: {{ .Values.k }}` with k=Pod renders `kind: Pod`.
+# `KIND_LINE` matches none of them, so `declared_kinds` read no declarer: a second
+# Deployment beside the judged one was never counted, and a NetworkPolicy declared this
+# way read as no policy. ADR-1898: a shape the reader does not model is refused.
+
+
+def refused_for_kind_action(result, label):
+    assert result.returncode == 1, (label, result.stdout)
+    assert "an action after the kind value" in findings_of(result), (label, result.stdout)
+
+
+def not_refused_for_kind_action(result, label):
+    assert "an action after the kind value" not in findings_of(result), (label, result.stdout)
+
+
+KIND_ACTION_LINES = (
+    "kind: Deployment {{ .Values.x }}",
+    "kind: Deployment{{ .Values.x }}",
+    'kind: "Deployment" {{ .Values.x }}',
+    "kind: {{ .Values.k }}",
+    "kind: Deployment {{ .Values.x }} # c",
+)
+
+
+def test_an_action_after_the_kind_value_on_a_second_deployment_is_refused(tmp_path):
+    """RED on origin/main: exit 0 for both halves. The second Deployment is never read."""
+    for index, line in enumerate(KIND_ACTION_LINES):
+        root = tmp_path / f"v{index}"
+        root.mkdir()
+        write_chart(root, templates__extra_yaml=f"apiVersion: apps/v1\n{line}\nmetadata:\n  name: x\n")
+        for part in (BASELINE, POLICY):
+            refused_for_kind_action(run(root, part=part), (line, part))
+
+
+def test_an_action_after_the_kind_value_on_a_policy_is_refused_with_its_own_finding(tmp_path):
+    """Before: refused as `declares no NetworkPolicy`, which names the wrong cause."""
+    text = NETWORK_POLICY.replace("kind: NetworkPolicy", "kind: NetworkPolicy {{ .Values.x }}")
+    write_chart(tmp_path, templates__networkpolicy_yaml=text)
+    for part in (BASELINE, POLICY):
+        refused_for_kind_action(run(tmp_path, part=part), part)
+
+
+def test_an_action_after_the_kind_value_on_the_only_deployment_is_refused_with_its_own_finding(tmp_path):
+    text = DEPLOYMENT.replace("kind: Deployment", "kind: Deployment {{ .Values.x }}", 1)
+    write_chart(tmp_path, templates__deployment_yaml=text)
+    refused_for_kind_action(run(tmp_path), "only deployment")
+
+
+def test_a_kind_line_an_action_does_not_reach_is_not_refused(tmp_path):
+    """The greens beside the reds: a nested `kind:` carries an action in the estate, a
+    comment is not rendered, a `{{/* */}}` comment renders nothing, and a trailing
+    YAML comment holding an action is a comment."""
+    cases = {
+        "indented": "spec:\n  scaleTargetRef:\n    kind: {{ .Values.k }}\n",
+        "comment line": "# kind: Deployment {{ .Values.x }}\n",
+        "template comment": "kind: ConfigMap {{/* note */}}\n",
+        "yaml comment": "kind: ConfigMap # {{ .Values.x }}\n",
+        "plain": "kind: ConfigMap\n",
+        "other key": "kinds: {{ .Values.k }}\n",
+        "no action": "kind: Config Map\n",
+    }
+    for index, (label, body) in enumerate(cases.items()):
+        root = tmp_path / f"g{index}"
+        root.mkdir()
+        write_chart(root, templates__extra_yaml=f"apiVersion: v1\n{body}")
+        for part in (BASELINE, POLICY):
+            not_refused_for_kind_action(run(root, part=part), (label, part))
+    base = tmp_path / "base"
+    base.mkdir()
+    write_chart(base)
+    assert run(base).returncode == 0
