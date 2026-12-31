@@ -311,6 +311,12 @@ KEY_LINE = re.compile(r"^(?P<indent>[ ]*)(?P<key>[A-Za-z0-9_.\-]+):(?P<rest>.*)$
 KIND_LINE = re.compile(
     r"^kind:\s*[\"']?(?P<kind>[A-Za-z][A-Za-z0-9]*)[\"']?\s*(?:#.*)?$"
 )
+# yaadgaar 1257 follow-up. The loose, indent-tolerant Deployment match, kept ONLY to
+# refuse a file whose sole `kind: Deployment` is indented and has no column-0 `kind:`
+# at all (see `unattributed_deployments`). It never counts a declarer.
+INDENTED_DEPLOYMENT_LINE = re.compile(
+    r"^\s+kind:\s*[\"']?Deployment[\"']?\s*(?:#.*)?$"
+)
 TEMPLATE_ACTION = re.compile(r"\{\{-?\s*(?P<word>[a-z]+)\b(?P<arg>[^}]*?)-?\}\}")
 VALUES_REFERENCE = re.compile(r"^\.Values\.(?P<path>[A-Za-z0-9_.]+)$")
 SEQUENCE_ITEM = re.compile(r"^(?P<indent>[ ]*)-[ ]")
@@ -1534,6 +1540,33 @@ def declared_kinds(templates: Path) -> dict:
     return by_kind
 
 
+def unattributed_deployments(templates: Path) -> list:
+    """Template files with an INDENTED `kind: Deployment` and NO column-0 `kind:`.
+
+    Counting declarers is column-0 only (yaadgaar 1257), so such a file would drop
+    to "renders no Deployment" and be skipped in silence, which loses the coverage
+    the old loose match gave. The gate cannot say which object the indented line
+    belongs to, so `judge_chart` refuses. A file whose indented line sits under
+    another object's column-0 `kind:` (an HPA's scaleTargetRef) is not listed.
+    """
+    found: list = []
+    if not templates.is_dir():
+        return found
+    for path in sorted(templates.rglob("*")):
+        if not path.is_file() or path.suffix not in (".yaml", ".yml"):
+            continue
+        lines = [
+            line.rstrip()
+            for line in read(path).splitlines()
+            if not line.lstrip().startswith("#")
+        ]
+        if any(KIND_LINE.match(line) for line in lines):
+            continue
+        if any(INDENTED_DEPLOYMENT_LINE.match(line) for line in lines):
+            found.append(path)
+    return found
+
+
 def block_of(template: Template, opener: KeyOccurrence):
     """The key occurrences NESTED UNDER `opener`, by YAML indentation.
 
@@ -1981,6 +2014,22 @@ def judge_chart(chart: Path, root: Path, part: Part) -> Verdict:
 
     kinds = declared_kinds(chart / "templates")
     declarers = kinds.get("Deployment", [])
+    unattributed = unattributed_deployments(chart / "templates")
+    if unattributed:
+        verdict.judged = True
+        verdict.findings.append(
+            Finding(
+                relative,
+                "deployment",
+                f"{', '.join(sorted(path.name for path in unattributed))} declares "
+                f"`kind: Deployment` at an indent this gate cannot attribute: the "
+                f"file has no top-level `kind:` line. Only a top-level `kind:` counts "
+                f"as an object's kind, so this chart is refused rather than skipped "
+                f"as a chart with no Deployment.",
+            )
+        )
+        verdict.assertions += 1
+        return verdict
     if not declarers:
         verdict.note = "renders no Deployment"
         return verdict

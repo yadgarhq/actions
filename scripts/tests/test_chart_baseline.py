@@ -881,6 +881,37 @@ def test_an_hpa_beside_two_real_deployments_still_counts_two(tmp_path):
     assert "hpa.yaml" not in result.stdout
 
 
+# An INDENTED `kind: Deployment` in a file with NO column-0 `kind:` at all (a body
+# rendered through `nindent`, an indented `{{- if }}` block) cannot be attributed to an
+# object. It must be REFUSED, never dropped to "renders no Deployment": a silent skip
+# would lose the coverage the loose match gave before yaadgaar 1257.
+
+INDENTED_ONLY = """\
+{{- if .Values.enabled }}
+  apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: chart
+{{- end }}
+"""
+
+
+def test_a_template_whose_only_deployment_kind_is_indented_is_refused(tmp_path):
+    write_chart(tmp_path, templates__deployment_yaml=INDENTED_ONLY)
+    for part in (BASELINE, POLICY):
+        result = run(tmp_path, part=part)
+        assert result.returncode == 1, result.stdout
+        assert "renders no Deployment" not in result.stdout
+        assert "at an indent this gate cannot attribute" in result.stdout
+        assert "deployment.yaml" in result.stdout
+
+
+def test_an_indented_deployment_kind_beside_a_top_level_kind_is_not_refused(tmp_path):
+    """The HPA shape: the indented line sits under another object's column-0 kind."""
+    write_chart(tmp_path, templates__hpa_yaml=HPA)
+    assert "cannot attribute" not in run(tmp_path).stdout
+
+
 # ------------------------------------------- ledger 897: the false refusals
 #
 # EVERY CASE BELOW IS A PAIR ON THE SAME TREE — the legitimate shape PASSES and a
