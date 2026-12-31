@@ -613,6 +613,7 @@ POLL_SECONDS = 30
 MAX_PAGES = 10
 
 _RUN_ID = re.compile(r"/runs/(\d+)/")
+_DIGITS = re.compile(r"[0-9]+")
 
 
 def wait_budget():
@@ -686,10 +687,10 @@ def run_of(entry):
 # AND slug are those and the `details_url` is exactly that shape in THIS repo.
 # That excludes every other app and every external URL.
 #
-# WHAT IT CANNOT BIND: the workflow. A check run names no workflow path, and
-# any workflow in this repository is also `github-actions`. Binding the path
-# needs `GET /actions/runs/{id}`, which needs `actions: read`, a permission
-# `ci-pr.yaml` and its callers do not grant. That is a separate, wider change.
+# WHAT THE CHECK RUN CANNOT BIND: the workflow. It names no workflow path, and
+# any workflow in this repository is also `github-actions`. Yaadgaar 1459 binds
+# the path separately, below, through `GET /actions/runs/{id}`, which needs
+# `actions: read`.
 #
 # AN UNATTRIBUTABLE ENTRY REFUSES, it is not skipped (ADR-1898). Skipping a
 # red one would hide a verdict; counting a green one would forge it. A refusal
@@ -735,6 +736,72 @@ def refuse_unattributable(runs, repo, check_name):
             f"{repo}: {shown}. A check that cannot be attributed is refused, never "
             f"ignored."
         )
+
+
+# Yaadgaar 1459. WHICH WORKFLOW PRODUCED A `ci / *` CHECK RUN.
+#
+# `attributed_to_actions` proves a check run is an Actions job of this
+# repository. It cannot prove it is a job of the CALLER's workflow: any other
+# workflow file in the repository produces the same shape and can name a job
+# `ci / passed`. A workflow run carries its file in `path`, so every `ci / *`
+# entry's run must have the same `path` as THIS run. This run is the caller's
+# (`ci-pr.yaml` is reusable, so the run is the caller's workflow), and its
+# sibling runs are the same file on other events or commits.
+#
+# `GET /repos/{repo}/actions/runs/{id}` needs `actions: read`. A missing grant
+# is HTTP 403 or 404, and like every other failure here it REFUSES (ADR-1898):
+# a path that cannot be read is not a path that matches. The path is compared
+# exactly, with no normalisation, so a suffix, a case change or a leading `./`
+# refuses rather than matches.
+
+
+def permission_for(url):
+    """The `: read` grant a 403 on `url` points at."""
+    return "actions" if "/actions/runs/" in url else "checks"
+
+
+def run_url(repo, run_id):
+    """The workflow run's API URL. `run_id` must be digits and not zero."""
+    rid = str(run_id)
+    if not _DIGITS.fullmatch(rid) or int(rid) == 0:
+        raise Refused(f"{run_id!r} is not a workflow run id, so its workflow cannot be read.")
+    return f"https://api.github.com/repos/{repo}/actions/runs/{rid}"
+
+
+def run_path(fetch, repo, run_id, paths):
+    """The `path` of run `run_id`, or refuse. Memoised in `paths`."""
+    rid = str(run_id)
+    if rid in paths:
+        return paths[rid]
+    body = fetch(run_url(repo, rid))
+    if not isinstance(body, dict) or str(body.get("id")) != rid:
+        raise Refused(f"the response for workflow run {rid} is not that run.")
+    path = body.get("path")
+    if not isinstance(path, str) or not path:
+        raise Refused(f"workflow run {rid} carries no `path`, so its workflow cannot be bound.")
+    paths[rid] = path
+    return path
+
+
+def refuse_foreign_workflow(fetch, runs, repo, check_name, own_run_id, paths):
+    """Refuse when a `ci / *` entry in `runs` is a run of any workflow but this run's own."""
+    own = run_path(fetch, repo, own_run_id, paths)
+    prefix = check_name.rpartition(" / ")[0] + " / "
+    for r in runs:
+        if not str(r.get("name") or "").startswith(prefix):
+            continue
+        rid = run_of(r)
+        if rid is None:
+            raise Refused(
+                f"`{r.get('name')}` ({r.get('details_url')!r}) names no workflow run, so "
+                f"its workflow cannot be bound."
+            )
+        theirs = run_path(fetch, repo, rid, paths)
+        if theirs != own:
+            raise Refused(
+                f"`{r.get('name')}` (run {rid}) belongs to workflow {theirs!r}, not this "
+                f"run's {own!r}. A check of another workflow is refused, never ignored."
+            )
 
 
 def sibling_runs(runs, run_id, sha, check_name, sentinels):
@@ -815,6 +882,7 @@ def await_standing_verdict(fetch, repo, sha, run_id, check_name, sentinels, budg
             f"carried forward."
         )
     deadline = clock() + budget
+    paths = {}
     while True:
         named = fetch(check_runs_url(repo, sha, check_name))
         try:
@@ -825,6 +893,7 @@ def await_standing_verdict(fetch, repo, sha, run_id, check_name, sentinels, budg
             pass
         listing = fetch_all_check_runs(fetch, repo, sha)
         refuse_unattributable(listing, repo, check_name)
+        refuse_foreign_workflow(fetch, listing, repo, check_name, run_id, paths)
         admitted, text_only, pending = sibling_runs(listing, run_id, sha, check_name, sentinels)
         snapshot = [r for r in listing if r.get("name") == check_name]
         absent = None
@@ -890,7 +959,7 @@ def make_text_edit_resolver(
     if fetch is None:
 
         def fetch(url):
-            return fetch_check_runs(url, token)
+            return fetch_check_runs(url, token, permission=permission_for(url))
 
     if log is None:
 

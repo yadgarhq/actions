@@ -31,6 +31,8 @@ import subprocess
 import sys
 import urllib.error
 
+import re
+
 import pytest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -786,6 +788,10 @@ SHA = "7c3afdeaa439e1f19e53027593f5e6af0e8f1e73"
 # is that the run asking the question is itself an answer to it.
 OWN_RUN = "34009000000"
 
+# Yaadgaar 1459. The workflow file THIS run executes (the caller's, since
+# `ci-pr.yaml` is reusable) and the one every honest sibling run executes too.
+OWN_PATH = ".github/workflows/ci-self.yaml"
+
 
 def check_run(run_id, conclusion="success", status="completed", at="2026-09-06T02:46:12Z"):
     """One entry shaped like the live endpoint's, fields this gate reads included.
@@ -869,8 +875,13 @@ def gate(
     budget=0,
     sleep=no_sleep,
     clock=lambda: 0.0,
+    run_paths=None,
 ):
     """The real workflow's real conditions, with the check-runs endpoint stubbed.
+
+    `run_paths` maps a run id to the `path` `GET /actions/runs/{id}` returns for
+    it, or to an exception to raise. A run it does not name is the caller's own
+    workflow, which is what every honest run is.
 
     IN-PROCESS RATHER THAN THROUGH THE SUBPROCESS, and deliberately: there is no
     way to hand a stubbed API to the gate from the environment, and there must
@@ -879,9 +890,18 @@ def gate(
     the registration then asserts.
     """
     urls = []
+    run_paths = run_paths or {}
 
     def fetch(url):
         urls.append(url)
+        m = re.fullmatch(r"https://api\.github\.com/repos/[^/]+/[^/]+/actions/runs/(\w*)", url)
+        if m:
+            got = run_paths.get(m.group(1), OWN_PATH)
+            if isinstance(got, BaseException):
+                raise got
+            if isinstance(got, dict):
+                return got
+            return {"id": int(m.group(1)), "path": got}
         return response(url) if callable(response) else response
 
     conditions = ci_verdict.load_conditions(CI_PR, "passed")
@@ -952,7 +972,11 @@ def test_a_text_only_edit_carries_a_standing_green_verdict_forward():
     assert skipped == set(SHORT_CIRCUITED)
     # Yaadgaar 535: one named read and one full listing, which names the runs
     # that executed the checks. Read once, not once per job.
-    assert len(urls) == 2, "the standing verdict is read once, not once per job"
+    listings = [u for u in urls if "/actions/runs/" not in u]
+    assert len(listings) == 2, "the standing verdict is read once, not once per job"
+    # Yaadgaar 1459: and each run's workflow path once, never per entry.
+    runs_read = [u for u in urls if "/actions/runs/" in u]
+    assert len(runs_read) == len(set(runs_read)) == 2
     assert len([u for u in urls if check_name_of(u) == "ci / passed"]) == 1
 
 
@@ -1599,7 +1623,12 @@ def test_yadgar_94_waits_for_the_full_run_and_carries_its_verdict():
     assert ok, [r for r in rows if not r[4]]
     assert clock.sleeps, "the gate must have waited: the full run had no verdict yet"
     assert clock.now >= epoch("2026-10-26T16:02:47Z")
-    assert all(f"/commits/{Y94_SHA}/check-runs" in u for u in urls)
+    # Yaadgaar 1459: the workflow runs are read too, each once.
+    assert all(
+        f"/commits/{Y94_SHA}/check-runs" in u or "/actions/runs/" in u for u in urls
+    )
+    runs_read = [u for u in urls if "/actions/runs/" in u]
+    assert len(runs_read) == len(set(runs_read))
 
 
 def test_absence_with_no_sibling_refuses_without_waiting():
@@ -2237,9 +2266,9 @@ def test_535_a_rerun_attempt_of_an_admitted_run_is_waited_for():
 # only reddens the run, so it is never a pass. Entries not named `ci / ...`
 # belong to other checks and are not looked at.
 #
-# THE WORKFLOW PATH IS NOT BOUND. The check-run payload carries no workflow
-# path, and reading `GET /actions/runs/{id}` needs `actions: read`, which
-# `ci-pr.yaml` and the twenty callers do not grant. See the PR's Risk section.
+# THE WORKFLOW PATH IS BOUND SEPARATELY, in the yaadgaar 1459 tests below: the
+# check-run payload carries no workflow path, so the run is read through
+# `GET /actions/runs/{id}`, which needs `actions: read`.
 
 FOREIGN_APP = {"id": 1234567, "slug": "some-other-app"}
 
@@ -2380,3 +2409,139 @@ def test_600_the_attribution_is_case_blind_on_the_repo_name_only():
     runs = [check_run(OWN_RUN, None, status="in_progress")] + full_run("34007298356", "success")
     ok, _rows, _ = gate(edited_needs(), by_name(lambda: runs), repo="YadgarHQ/Actions")
     assert ok
+
+
+# ---------------------------------------------------------------------------
+# yaadgaar 1459: a `ci / *` check run counts only if its workflow run's PATH is
+# the caller's own (`GET /actions/runs/{id}`, needs `actions: read`)
+# ---------------------------------------------------------------------------
+#
+# Attribution by app and URL (600) cannot tell the caller's workflow from any
+# other workflow of the same repository: all of them are `github-actions` and
+# all of them have an Actions job URL. The run's `path` can. Every failure to
+# establish the path refuses (ADR-1898): an API error, a missing field, a path
+# that is not the own one, a run id that is not digits.
+
+SIBLING = "34007298356"
+FORGE_PATH = ".github/workflows/forge.yaml"
+
+
+def _own_and_sibling():
+    return [check_run(OWN_RUN, None, status="in_progress")] + full_run(SIBLING, "success")
+
+
+def test_1459_the_own_path_is_accepted():
+    ok, rows, urls = gate(edited_needs(), by_name(_own_and_sibling))
+    assert ok, [r for r in rows if not r[4]]
+    runs_read = sorted(u for u in urls if "/actions/runs/" in u)
+    assert runs_read == sorted(
+        [
+            f"https://api.github.com/repos/yadgarhq/actions/actions/runs/{OWN_RUN}",
+            f"https://api.github.com/repos/yadgarhq/actions/actions/runs/{SIBLING}",
+        ]
+    )
+
+
+def test_1459_a_foreign_path_is_refused():
+    with pytest.raises(ci_verdict.Refused) as exc:
+        gate(edited_needs(), by_name(_own_and_sibling), run_paths={SIBLING: FORGE_PATH})
+    assert "workflow" in str(exc.value) and FORGE_PATH in str(exc.value)
+
+
+def test_1459_a_foreign_run_beside_a_real_green_is_refused_not_ignored():
+    forged = [job_run("34009555555", "precommit")]
+    runs = lambda: _own_and_sibling() + forged  # noqa: E731
+    with pytest.raises(ci_verdict.Refused) as exc:
+        gate(edited_needs(), by_name(runs), run_paths={"34009555555": FORGE_PATH})
+    assert FORGE_PATH in str(exc.value)
+
+
+@pytest.mark.parametrize("status", [403, 404, 500])
+def test_1459_an_api_error_on_a_run_is_refused(status):
+    err = ci_verdict.Refused(f"reading this run returned HTTP {status}.")
+    with pytest.raises(ci_verdict.Refused):
+        gate(edited_needs(), by_name(_own_and_sibling), run_paths={SIBLING: err})
+
+
+@pytest.mark.parametrize("status", [403, 404])
+def test_1459_an_api_error_on_the_own_run_is_refused(status):
+    err = ci_verdict.Refused(f"reading this run returned HTTP {status}.")
+    with pytest.raises(ci_verdict.Refused):
+        gate(edited_needs(), by_name(_own_and_sibling), run_paths={OWN_RUN: err})
+
+
+@pytest.mark.parametrize("code", [403, 404])
+def test_1459_the_real_fetch_refuses_an_http_error_and_names_actions_read(monkeypatch, code):
+    import urllib.error
+
+    def boom(req, timeout=None):
+        raise urllib.error.HTTPError(req.full_url, code, "x", {}, None)
+
+    monkeypatch.setattr(ci_verdict.urllib.request, "urlopen", boom)
+    with pytest.raises(ci_verdict.Refused) as exc:
+        ci_verdict.fetch_check_runs(
+            ci_verdict.run_url("yadgarhq/actions", SIBLING), "t", permission="actions"
+        )
+    assert f"HTTP {code}" in str(exc.value) and "actions: read" in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {},
+        {"id": int(SIBLING)},
+        {"id": int(SIBLING), "path": None},
+        {"id": int(SIBLING), "path": ""},
+        {"id": int(SIBLING), "path": 7},
+        {"id": 1, "path": OWN_PATH},
+        {"path": OWN_PATH},
+        {"id": int(SIBLING), "path": [OWN_PATH]},
+    ],
+    ids=["empty", "no-path", "null-path", "empty-path", "int-path", "wrong-id", "no-id", "list-path"],
+)
+def test_1459_a_missing_or_malformed_field_is_refused(bad):
+    with pytest.raises(ci_verdict.Refused):
+        gate(edited_needs(), by_name(_own_and_sibling), run_paths={SIBLING: bad})
+
+
+@pytest.mark.parametrize("bad", ["", "abc", "12/../34", "12 ", "-5", "1.5", "０１２"])
+def test_1459_a_malformed_own_run_id_is_refused(bad):
+    with pytest.raises(ci_verdict.Refused):
+        gate(edited_needs(), by_name(_own_and_sibling), run_id=bad)
+
+
+@pytest.mark.parametrize("bad", ["", "abc", "12/../34", "0"])
+def test_1459_run_url_refuses_a_malformed_id(bad):
+    with pytest.raises(ci_verdict.Refused):
+        ci_verdict.run_url("yadgarhq/actions", bad)
+
+
+def test_1459_the_path_is_compared_exactly():
+    for near in (OWN_PATH + "@refs/heads/x", OWN_PATH.upper(), "./" + OWN_PATH, OWN_PATH + " "):
+        with pytest.raises(ci_verdict.Refused):
+            gate(edited_needs(), by_name(_own_and_sibling), run_paths={SIBLING: near})
+
+
+def test_1459_an_ordinary_run_reads_no_run_path():
+    """Nothing is read unless the edit is text-only, so `actions: read` is exercised there only."""
+    _ok, _rows, urls = gate(edited_needs(text_edit="false"), no_fetch)
+    assert urls == []
+
+
+def test_1459_a_missing_path_on_both_sides_is_not_a_match():
+    """`None == None` must not bind: the own run and the sibling both lack a path."""
+    with pytest.raises(ci_verdict.Refused):
+        gate(
+            edited_needs(),
+            by_name(_own_and_sibling),
+            run_paths={
+                OWN_RUN: {"id": int(OWN_RUN)},
+                SIBLING: {"id": int(SIBLING)},
+            },
+        )
+
+
+def test_1459_the_grant_a_403_names_follows_the_url():
+    base = "https://api.github.com/repos/yadgarhq/actions"
+    assert ci_verdict.permission_for(f"{base}/actions/runs/1") == "actions"
+    assert ci_verdict.permission_for(f"{base}/commits/abc/check-runs?x=1") == "checks"
