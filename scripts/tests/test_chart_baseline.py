@@ -912,6 +912,34 @@ def test_an_indented_deployment_kind_beside_a_top_level_kind_is_not_refused(tmp_
     assert "cannot attribute" not in run(tmp_path).stdout
 
 
+# The attribution rule is per YAML DOCUMENT (`---` at column 0), not per file: a file
+# whose first document has a column-0 `kind:` must not excuse an indented
+# `kind: Deployment` in a later document that has none.
+
+HPA_THEN_INDENTED_DEPLOYMENT = HPA + "---\n" + INDENTED_ONLY
+
+TWO_DOCUMENTS_EACH_WITH_A_KIND = (
+    "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm\n---\n" + HPA
+)
+
+
+def test_a_later_document_with_only_an_indented_deployment_kind_is_refused(tmp_path):
+    write_chart(tmp_path, templates__hpa_yaml=HPA_THEN_INDENTED_DEPLOYMENT)
+    result = run(tmp_path)
+    assert result.returncode == 1, result.stdout
+    assert "at an indent this gate cannot attribute" in result.stdout
+    assert "hpa.yaml" in result.stdout
+
+
+def test_two_documents_each_with_a_kind_are_not_refused_for_a_nested_deployment(
+    tmp_path,
+):
+    write_chart(tmp_path, templates__hpa_yaml=TWO_DOCUMENTS_EACH_WITH_A_KIND)
+    result = run(tmp_path)
+    assert result.returncode == 0, result.stdout
+    assert "cannot attribute" not in result.stdout
+
+
 # ------------------------------------------- ledger 897: the false refusals
 #
 # EVERY CASE BELOW IS A PAIR ON THE SAME TREE — the legitimate shape PASSES and a

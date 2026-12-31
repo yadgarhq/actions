@@ -1541,13 +1541,16 @@ def declared_kinds(templates: Path) -> dict:
 
 
 def unattributed_deployments(templates: Path) -> list:
-    """Template files with an INDENTED `kind: Deployment` and NO column-0 `kind:`.
+    """Template files with a YAML DOCUMENT holding an INDENTED `kind: Deployment`
+    and NO column-0 `kind:` of its own.
 
-    Counting declarers is column-0 only (yaadgaar 1257), so such a file would drop
+    Counting declarers is column-0 only (yaadgaar 1257), so such a document would drop
     to "renders no Deployment" and be skipped in silence, which loses the coverage
     the old loose match gave. The gate cannot say which object the indented line
-    belongs to, so `judge_chart` refuses. A file whose indented line sits under
-    another object's column-0 `kind:` (an HPA's scaleTargetRef) is not listed.
+    belongs to, so `judge_chart` refuses. The rule is per document (`---` at column
+    0), not per file: an earlier document's `kind:` must not excuse a later one. A
+    document whose indented line sits under its OWN column-0 `kind:` (an HPA's
+    scaleTargetRef) is not listed.
     """
     found: list = []
     if not templates.is_dir():
@@ -1555,15 +1558,20 @@ def unattributed_deployments(templates: Path) -> list:
     for path in sorted(templates.rglob("*")):
         if not path.is_file() or path.suffix not in (".yaml", ".yml"):
             continue
-        lines = [
-            line.rstrip()
-            for line in read(path).splitlines()
-            if not line.lstrip().startswith("#")
-        ]
-        if any(KIND_LINE.match(line) for line in lines):
-            continue
-        if any(INDENTED_DEPLOYMENT_LINE.match(line) for line in lines):
-            found.append(path)
+        documents: list = [[]]
+        for line in read(path).splitlines():
+            if line.lstrip().startswith("#"):
+                continue
+            if line.startswith("---"):
+                documents.append([])
+                continue
+            documents[-1].append(line.rstrip())
+        for lines in documents:
+            if any(KIND_LINE.match(line) for line in lines):
+                continue
+            if any(INDENTED_DEPLOYMENT_LINE.match(line) for line in lines):
+                found.append(path)
+                break
     return found
 
 
