@@ -1399,6 +1399,124 @@ def glued_refusal(text: str, lines: list, closer, after: int) -> str:
     return ""
 
 
+# ORDINARY ACTIONS TRIM TOO (yaadgaar 1463). MEASURED 2026-12-31 on helm v4.3.3 (table in
+# `scripts/tests/test_chart_baseline.py`). `{{-` and `-}}` on any action trim every space,
+# tab, CR and LF on their side, newlines included, so the lines around the action join,
+# the same as around a comment. A read key or `kind:` line that a `-}}` trim lands on is
+# glued onto the text before it; a read key or `kind:` line that a trimmed action follows
+# gets that action's output, or the text a chain of trimmed actions pulls up, glued onto
+# its end. The line readers see neither, so ADR-1898 says refuse. What is NOT a join: an
+# `if`, `else`, `end`, `with`, `range`, `define` or an assignment on a line of its own
+# renders nothing, and `| nindent N` after an empty-valued key starts on a new line.
+SILENT_WORDS = frozenset({"if", "else", "end", "with", "range", "define", "break", "continue"})
+ASSIGNMENT = re.compile(r"^\$[A-Za-z0-9_]*\s*:?=")
+NINDENT_TAIL = re.compile(r"\|\s*nindent\s+[0-9]+$")
+TRIM_OPEN = re.compile(r"\{\{-[ \t\r\n]")
+TRIM_CLOSE = re.compile(r"[ \t\r\n]-\}\}$")
+
+
+def silent_action(body: str) -> bool:
+    """Does this action body render nothing, so that it joins no text to a line?"""
+    word = re.match(r"[a-z]+\b", body)
+    return bool(word and word.group(0) in SILENT_WORDS) or bool(ASSIGNMENT.match(body))
+
+
+def opens_a_block(line: str) -> bool:
+    """Is this a key whose value is empty, so the next line is its value?"""
+    key = KEY_LINE.match(SEQUENCE_ITEM.sub(r"\g<indent>  ", line))
+    return key is not None and not key.group("rest").strip()
+
+
+def appended_text(text: str, at: int, block_value: bool) -> str:
+    """What the trims leave on the end of the line that `at` is joined to: "" when
+    nothing, else what it is. Follows silent actions and comments through their own trims,
+    and across a newline that the next action's `{{-` removes.
+    """
+    size = len(text)
+    while True:
+        while at < size and text[at] in " \t":
+            at += 1
+        if at >= size:
+            return ""
+        if text[at] in "\r\n":
+            ahead = at
+            while ahead < size and text[ahead] in COMMENT_TRIM_BLANKS:
+                ahead += 1
+            if ahead < size and TRIM_OPEN.match(text, ahead):
+                at = ahead
+                continue
+            return ""
+        if not text.startswith("{{", at):
+            return "text"
+        comment = COMMENT_OPEN.match(text, at)
+        if comment:
+            close = text.find("*/", comment.end())
+            closer = COMMENT_CLOSE.match(text, close) if close >= 0 else None
+            if closer is None:
+                return "an action"
+            end, trims = closer.end(), closer.group(0)[2:3] != "}"
+        else:
+            end, _ = action_end(text, at + 2)
+            parsed = TEMPLATE_ACTION_BODY.match(text[at:end]) if end > 0 else None
+            if parsed is None:
+                return "an action"
+            body = parsed.group("body")
+            if not silent_action(body):
+                if block_value and NINDENT_TAIL.search(body):
+                    return ""
+                return "the output of an action"
+            trims = TRIM_CLOSE.search(text[at:end]) is not None
+        at = end
+        while trims and at < size and text[at] in COMMENT_TRIM_BLANKS:
+            at += 1
+
+
+def action_refusal(text: str, lines: list, start: int, end: int) -> str:
+    """Why an ordinary action's trim is refused (ADR-1898), or "".
+
+    A trim that crosses a newline joins two lines. Refused when the line it lands on is a
+    read key or `kind:` (glued onto what came before), or when the line it leaves is one
+    and text, or the output of an action, lands on its end.
+    """
+    action = text[start:end]
+    if TRIM_CLOSE.search(action):
+        landing = end
+        while landing < len(text) and text[landing] in COMMENT_TRIM_BLANKS:
+            landing += 1
+        if "\n" in text[end:landing] and landing < len(text):
+            number = text.count("\n", 0, landing)
+            if consequential_line(lines[number]):
+                return (
+                    f"a `{{{{ }}}}` action whose `-}}}}` trim glues line {number + 1} "
+                    f"({lines[number].strip()!r}) onto the line before it, so Helm renders "
+                    f"it inside that line"
+                )
+            reason = joined_refusal(text, lines, text.count("\n", 0, end - 1), landing)
+            if reason:
+                return reason
+    if TRIM_OPEN.match(action):
+        before = start
+        while before > 0 and text[before - 1] in COMMENT_TRIM_BLANKS:
+            before -= 1
+        if "\n" in text[before:start] and before > 0:
+            return joined_refusal(text, lines, text.count("\n", 0, before - 1), start)
+    return ""
+
+
+def joined_refusal(text: str, lines: list, number: int, at: int) -> str:
+    """Why text joined onto the end of line `number` (0-based) is refused, or ""."""
+    if not consequential_line(lines[number]):
+        return ""
+    what = appended_text(text, at, opens_a_block(lines[number]))
+    if not what:
+        return ""
+    return (
+        f"a `{{{{ }}}}` trim glues {what} onto line {number + 1} "
+        f"({lines[number].strip()!r}), which a line reader takes for a key or a `kind:` a "
+        f"verdict reads, so Helm renders that line with other text after it"
+    )
+
+
 def strip_template_comments(text: str, balance: bool = False) -> CommentFree:
     """`text` with every `{{/* */}}` comment cut out and its trim markers applied, as Helm
     does (yaadgaar 1462). Walks the template as Go's lexer does: a `{{` opens an action, a
@@ -1417,6 +1535,9 @@ def strip_template_comments(text: str, balance: bool = False) -> CommentFree:
         if opener is None:
             end, reason = action_end(text, start + 2)
             if end < 0:
+                return CommentFree(text, (), reason)
+            reason = action_refusal(text, lines, start, end)
+            if reason:
                 return CommentFree(text, (), reason)
             pieces.append([start, end])
             position = end

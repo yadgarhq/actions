@@ -3877,3 +3877,165 @@ def test_a_network_policy_kind_after_a_comment_is_counted(tmp_path):
         templates__networkpolicy_yaml="{{/* c */}}kind: NetworkPolicy\nmetadata:\n  name: x\n",
     )
     assert run(tmp_path, part=POLICY).returncode == 0
+
+
+# --- ordinary-action trims that join lines (yaadgaar 1463)
+#
+# MEASURED 2026-12-31 on helm v4.3.3. A `-}}` or `{{-` on an ordinary action trims every
+# space, tab, CR and LF on its side, newlines included, exactly as a comment's does:
+#   `# c` + `{{- if .Values.t -}}` + `terminationGracePeriodSeconds: 35`
+#       renders `# cterminationGracePeriodSeconds: 35`, a YAML comment;
+#   `{{ .Values.x -}}` + `terminationGracePeriodSeconds: 35` renders `VALterminationGracePeriodSeconds: 35`;
+#   `{{ if .Values.t -}}` + `  terminationGracePeriodSeconds: 35` loses the key's indent;
+#   `terminationGracePeriodSeconds: 35` + `{{- .Values.x }}` renders `terminationGracePeriodSeconds: 35VAL`;
+#   `topologySpreadConstraints:` + `{{- toYaml .Values.x | nindent 2 }}` renders the block
+#       on the next line, so `nindent` after an empty-valued key is not a join.
+# `{{- if }}`, `{{- end }}`, `{{- with }}` and `{{- range }}` on their own lines render
+# nothing, so the lines either side of them stay lines. The estate carries many of these.
+
+
+def refused_for_glue(result, label):
+    assert result.returncode == 1, (label, result.stdout)
+    assert "trim glues" in findings_of(result), (label, result.stdout)
+
+
+def not_refused_for_glue(result, label):
+    assert "trim glues" not in findings_of(result), (label, result.stdout)
+
+
+def test_a_right_trim_that_glues_a_key_line_onto_the_line_before_is_refused(tmp_path):
+    """RED on origin/main: exit 0. Helm renders `automountServiceAccountToken: falseterminationGracePeriodSeconds: 35`."""
+    variants = (
+        "{{- with .Values.terminationGracePeriodSeconds -}}",
+        "{{ with .Values.terminationGracePeriodSeconds -}}",
+        "{{- with .Values.terminationGracePeriodSeconds\t-}}",
+        "{{- $g := .Values.terminationGracePeriodSeconds -}}",
+        "{{ .Chart.Name -}}",
+    )
+    for index, opener in enumerate(variants):
+        root = tmp_path / f"r{index}"
+        root.mkdir()
+        block = GRACE_BLOCK.replace("{{- with .Values.terminationGracePeriodSeconds }}", opener)
+        block = "".join(line for line in block.splitlines(True) if "# 35 =" not in line)
+        write_chart(root, templates__deployment_yaml=swap(DEPLOYMENT, GRACE_BLOCK, block))
+        refused_for_glue(run(root), opener)
+
+
+def test_a_right_trim_that_glues_a_kind_line_is_refused(tmp_path):
+    text = "x: 1\n{{- if .Values.enabled -}}\nkind: NetworkPolicy\n{{- end }}\n"
+    write_chart(tmp_path, templates__networkpolicy_yaml=text)
+    for part in (BASELINE, POLICY):
+        refused_for_glue(run(tmp_path, part=part), part)
+
+
+def test_a_right_trim_that_glues_a_sequence_item_key_is_refused(tmp_path):
+    text = swap(DEPLOYMENT, "        - maxSkew:", "        {{ if true -}}\n        - maxSkew:")
+    write_chart(tmp_path, templates__deployment_yaml=text)
+    refused_for_glue(run(tmp_path), "sequence item")
+
+
+def test_a_right_trim_across_blank_lines_is_refused(tmp_path):
+    block = GRACE_BLOCK.replace(
+        "{{- with .Values.terminationGracePeriodSeconds }}",
+        "{{- with .Values.terminationGracePeriodSeconds -}}\n\n  \n",
+    )
+    write_chart(tmp_path, templates__deployment_yaml=swap(DEPLOYMENT, GRACE_BLOCK, block))
+    refused_for_glue(run(tmp_path), "blank lines")
+
+
+def test_a_left_trim_that_appends_output_to_a_key_line_is_refused(tmp_path):
+    """RED on origin/main. Helm renders `terminationGracePeriodSeconds: 3500` for 00."""
+    for index, action in enumerate(("{{- .Values.suffix }}", '{{- include "x" . }}', '{{- "00" }}', "{{- template \"x\" . }}")):
+        root = tmp_path / f"l{index}"
+        root.mkdir()
+        block = GRACE_BLOCK.replace("      {{- end }}\n", f"      {action}\n      {{{{- end }}}}\n")
+        write_chart(root, templates__deployment_yaml=swap(DEPLOYMENT, GRACE_BLOCK, block))
+        refused_for_glue(run(root), action)
+
+
+def test_a_right_trim_on_a_key_line_that_pulls_text_up_is_refused(tmp_path):
+    block = GRACE_BLOCK.replace("{{ . }}\n", "{{ . -}}\n      # a note\n")
+    write_chart(tmp_path, templates__deployment_yaml=swap(DEPLOYMENT, GRACE_BLOCK, block))
+    refused_for_glue(run(tmp_path), "value then text")
+
+
+def test_a_chain_of_trimmed_control_actions_that_pulls_text_up_is_refused(tmp_path):
+    """`{{- end }}` + `{{- if -}}` + a comment line: the comment text lands on the grace line."""
+    text = swap(
+        DEPLOYMENT,
+        "      {{- if .Values.topologySpread.enabled }}\n",
+        "      {{- if .Values.topologySpread.enabled -}}\n",
+    )
+    write_chart(tmp_path, templates__deployment_yaml=text)
+    refused_for_glue(run(tmp_path), "chain")
+
+
+def test_a_non_nindent_output_after_an_empty_key_is_refused(tmp_path):
+    text = swap(
+        DEPLOYMENT,
+        "      topologySpreadConstraints:\n",
+        "      topologySpreadConstraints:\n      {{- .Values.x }}\n",
+    )
+    write_chart(tmp_path, templates__deployment_yaml=text)
+    refused_for_glue(run(tmp_path), "empty key, output")
+
+
+def test_an_nindent_after_a_valued_key_is_refused(tmp_path):
+    block = GRACE_BLOCK.replace("      {{- end }}\n", "      {{- toYaml .Values.x | nindent 8 }}\n      {{- end }}\n")
+    write_chart(tmp_path, templates__deployment_yaml=swap(DEPLOYMENT, GRACE_BLOCK, block))
+    refused_for_glue(run(tmp_path), "valued key, nindent")
+
+
+def test_trimmed_control_actions_on_their_own_lines_are_not_refused(tmp_path):
+    """The green beside the reds: what the estate writes. `{{- if }}`, `{{- end }}`,
+    `{{- with }}`, `{{- else }}` and an assignment on lines of their own join nothing."""
+    text = swap(
+        DEPLOYMENT,
+        "      automountServiceAccountToken: false\n",
+        "      automountServiceAccountToken: false\n      {{- $n := .Chart.Name }}\n      {{- if .Values.a }}\n      {{- else }}\n      {{- end }}\n",
+    )
+    write_chart(tmp_path, templates__deployment_yaml=text)
+    result = run(tmp_path)
+    not_refused_for_glue(result, "controls")
+    assert result.returncode == 0, result.stdout
+
+
+def test_a_right_trim_that_lands_on_prose_or_an_action_is_not_refused(tmp_path):
+    """A `-}}` that glues a line the verdicts never read is a prose join (the estate has
+    them), and a trim that lands on another action joins only actions."""
+    text = swap(
+        DEPLOYMENT,
+        "      containers:\n",
+        "      {{- if .Values.a -}}\n      {{- end -}}\n      containers:\n",
+    )
+    write_chart(tmp_path, templates__deployment_yaml=text)
+    not_refused_for_glue(run(tmp_path), "prose")
+    prose = swap(DEPLOYMENT, "      containers:\n", "      {{ if .Values.a -}}\n      optimisation: x\n      {{- end }}\n      containers:\n")
+    root = tmp_path / "p"
+    root.mkdir()
+    write_chart(root, templates__deployment_yaml=prose)
+    not_refused_for_glue(run(root), "prose line")
+
+
+def test_nindent_after_an_empty_key_is_not_a_join(tmp_path):
+    """The estate's `toYaml ... | nindent N` under an empty-valued key."""
+    text = swap(
+        DEPLOYMENT,
+        "      topologySpreadConstraints:\n",
+        "      topologySpreadConstraints:\n      {{- toYaml .Values.x | nindent 8 }}\n      #\n",
+    )
+    write_chart(tmp_path, templates__deployment_yaml=text)
+    not_refused_for_glue(run(tmp_path), "nindent")
+
+
+def test_a_trim_that_crosses_no_newline_joins_no_lines_and_is_not_refused(tmp_path):
+    """Scope, stated rather than hidden: this check is about LINES that join. Text that a
+    trim pulls up on the SAME line (`35` + `{{- .x }}` on one line) is not modelled here."""
+    text = swap(DEPLOYMENT, "{{ . }}\n", "{{ . }}  {{- .Values.suffix }}\n")
+    write_chart(tmp_path, templates__deployment_yaml=text)
+    not_refused_for_glue(run(tmp_path), "same line")
+    root = tmp_path / "right"
+    root.mkdir()
+    text = swap(DEPLOYMENT, "{{ . }}\n", "{{ . -}}  {{ .Values.suffix }}\n")
+    write_chart(root, templates__deployment_yaml=text)
+    not_refused_for_glue(run(root), "same line, right trim")

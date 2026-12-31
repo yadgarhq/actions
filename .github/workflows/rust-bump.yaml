@@ -94,7 +94,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           DRY_RUN: ${{ inputs.dry_run }}
           REF: ${{ github.ref }}
-        run: python3 scripts/rust_propagate.py mode
+        run: python3 -E -s scripts/rust_propagate.py mode
 
       # BOTH OR NEITHER, and red when absent: this workflow has no other job.
       - name: is the release App configured here
@@ -116,7 +116,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           OWNER: ${{ github.repository_owner }}
-        run: python3 scripts/rust_propagate.py enumerate --owner "$OWNER" --out "$RUNNER_TEMP/repos.json"
+        run: python3 -E -s scripts/rust_propagate.py enumerate --owner "$OWNER" --out "$RUNNER_TEMP/repos.json"
 
       # TWO MINTS, ONE PER MODE, so a dry run never holds a write permission.
       # Live needs `workflows: write`: a literal `toolchain:` lives in
@@ -159,7 +159,7 @@ jobs:
           if [ "$LIVE" = true ]; then
             args+=(--live)
           fi
-          python3 scripts/rust_propagate.py "${args[@]}"
+          python3 -E -s scripts/rust_propagate.py "${args[@]}"
 
   # ADR-1120 part b: a new stable Rust opens the actions pull request, and an
   # all-current propagation ends the grace window. After `propagate`, whose
@@ -185,7 +185,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           DRY_RUN: ${{ inputs.dry_run }}
           REF: ${{ github.ref }}
-        run: python3 scripts/rust_release.py mode
+        run: python3 -E -s scripts/rust_release.py mode
 
       - name: is the release App configured here
         env:
@@ -241,4 +241,4 @@ jobs:
           if [ "$LIVE" = true ]; then
             args+=(--live)
           fi
-          python3 scripts/rust_release.py "${args[@]}"
+          python3 -E -s scripts/rust_release.py "${args[@]}"
