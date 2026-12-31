@@ -323,6 +323,12 @@ KIND_LINE = re.compile(
 INDENTED_DEPLOYMENT_LINE = re.compile(
     r"^\s+kind:\s*[\"']?Deployment[\"']?\s*(?:#.*)?$"
 )
+# yaadgaar 1465. A column-0 `kind:` line `KIND_LINE` does not match because a `{{ }}` action
+# sits after the key. MEASURED on helm v4.3.3 with no trim: `kind: Deployment {{ .x }}`
+# renders `kind: Deployment ` for an empty `.x`, and `kind: {{ .k }}` renders any kind.
+# `declared_kinds` read none of them, so a second Deployment, or a NetworkPolicy, went
+# unseen. See `unreadable_kind_lines`, which refuses them.
+KIND_KEY_LINE = re.compile(r"^kind:")
 TEMPLATE_ACTION = re.compile(r"\{\{-?\s*(?P<word>[a-z]+)\b(?P<arg>[^}]*?)-?\}\}")
 VALUES_REFERENCE = re.compile(r"^\.Values\.(?P<path>[A-Za-z0-9_.]+)$")
 SEQUENCE_ITEM = re.compile(r"^(?P<indent>[ ]*)-[ ]")
@@ -2110,6 +2116,32 @@ def declared_kinds(templates: Path) -> dict:
     return by_kind
 
 
+def unreadable_kind_lines(templates: Path) -> list:
+    """`(file, line)` for each column-0 `kind:` line an action follows, which `KIND_LINE`
+    cannot read (yaadgaar 1465).
+
+    Helm renders the line with the action's output after the key, so the kind it reads
+    is not the one the line shows. ADR-1898: a shape the reader does not model is
+    refused, never skipped. Comments, `{{/* */}}` comments and a trailing YAML comment
+    are not actions, and an indented `kind:` is a nested field, not an object's kind.
+    """
+    found: list = []
+    if not templates.is_dir():
+        return found
+    for path in sorted(templates.rglob("*")):
+        if not path.is_file() or path.suffix not in (".yaml", ".yml"):
+            continue
+        for line in read_template(read(path)).text.splitlines():
+            trimmed = line.rstrip()
+            if (
+                KIND_KEY_LINE.match(trimmed)
+                and "{{" in trimmed
+                and KIND_LINE.match(trimmed) is None
+            ):
+                found.append((path, trimmed))
+    return found
+
+
 def unattributed_deployments(templates: Path) -> list:
     """Template files with a YAML DOCUMENT holding an INDENTED `kind: Deployment`
     and NO column-0 `kind:` of its own.
@@ -2601,6 +2633,22 @@ def judge_chart(chart: Path, root: Path, part: Part) -> Verdict:
                     f"{path.relative_to(root).as_posix()} carries {reason}, so this gate "
                     f"cannot tell which lines Helm renders. The chart is refused rather "
                     f"than passed.",
+                )
+            )
+        verdict.assertions += 1
+        return verdict
+
+    unread = unreadable_kind_lines(chart / "templates")
+    if unread:
+        verdict.judged = True
+        for path, line in unread:
+            verdict.findings.append(
+                Finding(
+                    relative,
+                    "kind-line",
+                    f"{path.relative_to(root).as_posix()} has `{line}`, an action after the "
+                    f"kind value, so Helm renders a kind this gate cannot read. The chart "
+                    f"is refused rather than passed.",
                 )
             )
         verdict.assertions += 1
