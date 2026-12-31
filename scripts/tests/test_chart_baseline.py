@@ -3398,3 +3398,482 @@ def test_the_gate_refuses_a_chart_whose_values_hold_a_dash_key_or_a_dash_after_a
         assert result.returncode == 1, (name, result.stdout)
         findings = findings_of(result)
         assert "cannot be read by this gate" in findings and repr(row) in findings, (name, result.stdout)
+
+
+# ---------------------------------------------- THE TEMPLATE'S CONTROLS AND SPACES
+#
+# yaadgaar 623. MEASURED 2026-12-31 on helm v4.3.3 (`helm template` over a scratch chart,
+# the probe text run through `include` + `fromYaml`, so the YAML half is the one a
+# manifest gets). The 25 characters are every `isspace()` character but the four ASCII
+# ones: the six controls, U+0085, U+2028, U+2029, and the 16 Unicode spaces.
+#
+# - In a RENDERED line, the six controls fail the render ("control characters are not
+#   allowed"). U+0085, U+2028 and U+2029 END THE LINE for the YAML parser, so `k: 1<C>j: 2`
+#   is two keys. A Unicode space stays in the scalar (`k: 1<NBSP>` is the string), is an
+#   error in the middle of a plain scalar's mapping, and in front of a key makes a
+#   different key (`<NBSP>k`).
+# - In an UNRENDERED line (a `{{/* */}}` comment, a branch not taken) all 25 are inert:
+#   Go's template does not break a line on any of them.
+# - Inside an ACTION, outside a comment and a literal, all 25 are a parse error:
+#   `{{- if<C>true }}`, `{{<C>if }}`, `{{-<C>if }}` and `{{ if true<C>}}` never render.
+# - A quoted literal inside an action (`required "a<NBSP>b" ...`) is legal Go, and the
+#   comment `{{/* a<NBSP>b */}}` is legal Go.
+#
+# THE GATE SPLIT A TEMPLATE WITH `splitlines()`, which breaks on nine of the 25. Go's
+# template does not, so a comment holding `<C>terminationGracePeriodSeconds: 35` was
+# read as a key on a line of its own: a field Helm never renders satisfied the gate.
+# `scan_template` now refuses the file holding any of the nine (the controls and the
+# three YAML line breaks), and a Unicode space inside an action that is not a comment
+# or a literal. No chart in the estate carries any of the 25 in a template (measured
+# over every `chart/templates` file under ~/git/yadgarhq on 2026-12-31).
+
+TEMPLATE_BREAKS = HELM_REFUSED_CONTROLS + YAML_EXTRA_BREAKS
+
+GRACE_BLOCK = """\
+      {{- with .Values.terminationGracePeriodSeconds }}
+      # 35 = 5 + 25 + 5, and every term is somebody else's number.
+      terminationGracePeriodSeconds: {{ . }}
+      {{- end }}
+"""
+
+
+def test_a_template_line_break_in_a_comment_cannot_supply_a_field(tmp_path):
+    """RED on origin/main: `splitlines()` read the text after the character as a key
+    of its own, so a comment Helm never renders gave the pod a grace period."""
+    for index, c in enumerate(TEMPLATE_BREAKS):
+        root = tmp_path / f"c{index}"
+        root.mkdir()
+        phantom = f"      {{{{/* a{c}terminationGracePeriodSeconds: 35 # */}}}}\n"
+        write_chart(root, templates__deployment_yaml=swap(DEPLOYMENT, GRACE_BLOCK, phantom))
+        result = run(root)
+        assert result.returncode == 1, (repr(c), result.stdout)
+        assert f"U+{ord(c):04X}" in findings_of(result), (repr(c), result.stdout)
+
+
+def test_a_template_line_break_in_a_rendered_line_refuses_the_chart(tmp_path):
+    for index, c in enumerate(TEMPLATE_BREAKS):
+        root = tmp_path / f"r{index}"
+        root.mkdir()
+        text = swap(
+            DEPLOYMENT,
+            "automountServiceAccountToken: false",
+            f"automountServiceAccountToken: false{c}",
+        )
+        write_chart(root, templates__deployment_yaml=text)
+        result = run(root)
+        assert result.returncode == 1, (repr(c), result.stdout)
+        assert f"U+{ord(c):04X}" in findings_of(result), (repr(c), result.stdout)
+
+
+def test_a_unicode_space_inside_an_action_refuses_the_chart(tmp_path):
+    """RED on origin/main: `\\s` in the action pattern accepted all 16, and Helm
+    refuses to parse every one."""
+    opener = "{{- with .Values.terminationGracePeriodSeconds }}"
+    shapes = (
+        ("after the word", lambda c: opener.replace("with ", f"with{c}")),
+        ("after the braces", lambda c: opener.replace("{{- ", "{{-" + c)),
+        ("before the close", lambda c: opener.replace(" }}", f"{c}}}}}")),
+    )
+    for index, c in enumerate(UNICODE_SPACES):
+        for name, build in shapes:
+            root = tmp_path / f"s{index}-{name.split()[0]}-{name.split()[-1]}"
+            root.mkdir()
+            write_chart(root, templates__deployment_yaml=swap(DEPLOYMENT, opener, build(c)))
+            result = run(root)
+            assert result.returncode == 1, (repr(c), name, result.stdout)
+            assert f"U+{ord(c):04X}" in findings_of(result), (repr(c), name, result.stdout)
+
+
+def test_a_unicode_space_in_a_comment_or_a_literal_is_not_refused(tmp_path):
+    """The green beside the red above: Helm renders each of these, so refusing them
+    would redden honest charts."""
+    for index, c in enumerate(UNICODE_SPACES):
+        root = tmp_path / f"g{index}"
+        root.mkdir()
+        text = swap(
+            DEPLOYMENT,
+            "      serviceAccountName: {{ .Chart.Name }}\n",
+            f"      {{{{/* a{c}b */}}}}\n"
+            f"      {{{{- /* a{c}b */ -}}}}\n"
+            f"      # a{c}b\n"
+            f'      serviceAccountName: {{{{ required "a{c}b" .Chart.Name }}}}\n',
+        )
+        write_chart(root, templates__deployment_yaml=text)
+        result = run(root)
+        assert result.returncode == 0, (repr(c), result.stdout)
+
+
+def test_a_refused_values_file_gives_its_reason_in_the_guard_message(tmp_path):
+    """Cosmetic, yaadgaar 623: the guard message said values.yaml "sets" a path to a
+    construct the gate does not model, which is false when the whole file is refused."""
+    root = tmp_path / "v"
+    root.mkdir()
+    write_chart(root, values_yaml=swap(VALUES, "replicaCount: 2", "replicaCount: 2\x0b"))
+    result = run(root)
+    assert result.returncode == 1, result.stdout
+    guard = [line for line in findings_of(result).splitlines() if "renders `" in line]
+    assert guard, result.stdout
+    for line in guard:
+        assert "U+000B" in line and "to a construct this gate does not model" not in line, line
+
+
+# ------------------------------------------------ MULTI-LINE `{{/* */}}` COMMENTS
+#
+# yaadgaar 1462. MEASURED 2026-12-31 on helm v4.3.3 (`helm template` over a scratch chart).
+# Go's template lexes a comment from `{{/*` to the FIRST `*/`, across lines, and renders
+# nothing for it. The gate read a template one line at a time, so a key, a `kind:` or a
+# block action on a line INSIDE a comment was read as rendered.
+#
+# - The only comment shapes helm accepts: `{{/*`, or `{{-` plus ONE of space/tab/CR/LF
+#   then `/*`; closed by `*/}}`, or `*/` plus ONE of space/tab/CR/LF then `-}}`. Each of
+#   `{{ /* */ }}`, `{{/* */ }}`, `{{ /* */}}`, `{{-/* */}}`, `{{-  /* */}}`, `{{/* */  -}}`,
+#   `{{/* x */ y */}}`, `{{/*/}}` and an unclosed `{{/*` is a parse error.
+# - The FIRST `*/` closes it: `{{/* {{/* x */}} y */}}` renders ` y */}}` as text.
+# - `{{- /* */ -}}` trims ALL whitespace (space, tab, CR, LF) either side, newlines
+#   included, so `a: 1 # x` + `{{- /*..*/ -}}` + `k: 35` renders `a: 1 # xk: 35`.
+# - Inside a literal `{{/*`, `*/}}` and `}}` are text: `{{ "}}" | quote }}` renders.
+# - A `/*` inside an action that is not a comment is a parse error.
+#
+# THE FIX WALKS THE TEMPLATE AS GO'S LEXER DOES (a literal hides a `{{/*`; a comment runs
+# to the first `*/`) and STRIPS each comment, trim markers applied, before the line read.
+# Per ADR-1898 it REFUSES what the strip drops when a verdict could rest on it: a line
+# inside a comment, or glued by a `-}}` trim onto the line before it, that the readers
+# took for a key a verdict reads (`READ_KEYS`) or a `kind:`; and a block action that does
+# not pair up inside its comment. A spelling Helm refuses is refused too. A prose line
+# that only LOOKS like a key (`optimisation:`, which the estate's block comments carry)
+# is stripped without a refusal: refusing it reddened 11 of 13 estate charts (measured).
+
+COMMENT_GRACE = (
+    "      {{- /*\n"
+    "      terminationGracePeriodSeconds: 35\n"
+    "      */ -}}\n"
+)
+
+
+def refused_for_comment(result, label):
+    assert result.returncode == 1, (label, result.stdout)
+    assert "comment" in findings_of(result), (label, result.stdout)
+
+
+def test_a_key_inside_a_multi_line_comment_cannot_supply_a_field(tmp_path):
+    """RED on origin/main (the #1462 reproduction): exit 0, 0 findings."""
+    write_chart(
+        tmp_path,
+        templates__deployment_yaml=swap(DEPLOYMENT, GRACE_BLOCK, COMMENT_GRACE),
+    )
+    refused_for_comment(run(tmp_path), "grace")
+
+
+def test_every_comment_spelling_with_a_key_inside_is_refused(tmp_path):
+    spellings = (
+        ("{{/*", "*/}}"),
+        ("{{- /*", "*/}}"),
+        ("{{/*", "*/ -}}"),
+        ("{{-\t/*", "*/\t-}}"),
+        ("{{-\n/*", "*/\n-}}"),
+    )
+    for index, (left, right) in enumerate(spellings):
+        root = tmp_path / f"k{index}"
+        root.mkdir()
+        comment = f"      {left}\n      terminationGracePeriodSeconds: 35\n      {right}\n"
+        write_chart(root, templates__deployment_yaml=swap(DEPLOYMENT, GRACE_BLOCK, comment))
+        refused_for_comment(run(root), (left, right))
+
+
+def test_a_key_on_the_closing_line_of_a_comment_is_refused(tmp_path):
+    comment = "      {{/*\n      terminationGracePeriodSeconds: 35 */}}\n"
+    write_chart(tmp_path, templates__deployment_yaml=swap(DEPLOYMENT, GRACE_BLOCK, comment))
+    refused_for_comment(run(tmp_path), "closing line")
+
+
+def test_a_sequence_item_key_inside_a_comment_is_refused(tmp_path):
+    comment = "      {{/*\n      - maxSkew: 1\n      */}}\n"
+    write_chart(
+        tmp_path,
+        templates__deployment_yaml=swap(DEPLOYMENT, "      containers:\n", comment + "      containers:\n"),
+    )
+    refused_for_comment(run(tmp_path), "sequence item")
+
+
+def test_a_comment_trim_that_joins_a_key_line_to_the_line_before_is_refused(tmp_path):
+    """Helm renders `# nothingterminationGracePeriodSeconds: 35`, a YAML comment, so the
+    pod has no grace period. RED on origin/main: the key line was read on its own."""
+    joined = (
+        "      # nothing {{- /* a\n"
+        "      b */ -}}\n"
+        "      terminationGracePeriodSeconds: 35\n"
+    )
+    write_chart(tmp_path, templates__deployment_yaml=swap(DEPLOYMENT, GRACE_BLOCK, joined))
+    result = run(tmp_path)
+    refused_for_comment(result, "joined key")
+    assert "trim glues line" in findings_of(result), result.stdout
+
+
+def test_a_comment_trim_that_joins_only_actions_is_not_refused(tmp_path):
+    """The green beside the red above: `{{- end }}`, a comment and `{{- if }}` on three
+    lines join into one line of actions, and no key line is glued to anything."""
+    site = "      {{- end }}\n      {{- if .Values.topologySpread.enabled }}\n"
+    text = swap(DEPLOYMENT, site, "      {{- end }}\n      {{- /* a\n      b */ -}}\n      {{- if .Values.topologySpread.enabled }}\n")
+    write_chart(tmp_path, templates__deployment_yaml=text)
+    assert run(tmp_path).returncode == 0
+
+
+def test_a_block_action_that_does_not_pair_up_inside_a_comment_is_refused(tmp_path):
+    """A lone `{{ end }}` inside a comment popped a real guard on origin/main; a lone
+    opener unbalanced the template. Helm runs neither. Refused (ADR-1898)."""
+    for index, inside in enumerate(
+        ("{{- end }}", "{{ with .X }}", "{{ else }}", "{{ range .X }}", '{{ define "x" }}', '{{ block "x" . }}', "{{ if a }}{{ end }}{{ end }}")
+    ):
+        root = tmp_path / f"b{index}"
+        root.mkdir()
+        comment = f"      {{{{/* {inside} */}}}}\n"
+        write_chart(
+            root,
+            templates__deployment_yaml=swap(DEPLOYMENT, "      containers:\n", comment + "      containers:\n"),
+        )
+        refused_for_comment(run(root), inside)
+
+
+def test_a_block_action_inside_a_multi_line_comment_is_refused(tmp_path):
+    comment = "      {{/*\n      {{- end }}\n      */}}\n"
+    write_chart(
+        tmp_path,
+        templates__deployment_yaml=swap(DEPLOYMENT, "      containers:\n", comment + "      containers:\n"),
+    )
+    refused_for_comment(run(tmp_path), "multi-line end")
+
+
+def test_prose_and_paired_actions_inside_a_comment_are_not_refused(tmp_path):
+    """The estate's block comments: prose with a `word:` line, a quoted `{{ if }}` pair,
+    an `include`. None changes a verdict, so none is refused."""
+    comment = (
+        "      {{/*\n"
+        "      optimisation:\n"
+        "      Note: a `{{- if .Values.x }}` and its `{{- end }}`, then {{ include \"x\" . }}\n"
+        "      */}}\n"
+    )
+    for part in (BASELINE, POLICY):
+        root = tmp_path / part
+        root.mkdir()
+        text = swap(DEPLOYMENT, "      containers:\n", comment + "      containers:\n")
+        write_chart(root, templates__deployment_yaml=text)
+        assert run(root, part=part).returncode == 0, part
+
+
+def test_a_key_like_line_inside_a_comment_no_longer_ends_the_prestop_block(tmp_path):
+    """The strip, apart from the refusals. A column-0 `note:` inside a comment ended the
+    `preStop` block the sleep sits in, so the gate saw no sleep and refused. Helm renders
+    no such key. GREEN now; the line changes no verdict, so it is stripped, not refused."""
+    comment = "            {{/*\nnote: x\n*/}}\n"
+    text = swap(DEPLOYMENT, "            preStop:\n", "            preStop:\n" + comment)
+    write_chart(tmp_path, templates__deployment_yaml=text)
+    assert run(tmp_path).returncode == 0
+
+
+VALID_COMMENTS = (
+    "{{/* c */}}",
+    "{{- /* c */}}",
+    "{{/* c */ -}}",
+    "{{- /* c */ -}}",
+    "{{-\t/* c */\t-}}",
+    "{{/**/}}",
+    "{{/* c\n      d */}}",
+    "{{/* a } b { c */}}",
+    "{{/* `quote\" and 'tick */}}",
+)
+
+
+def test_every_comment_spelling_helm_accepts_is_not_refused(tmp_path):
+    for index, comment in enumerate(VALID_COMMENTS):
+        root = tmp_path / f"v{index}"
+        root.mkdir()
+        site = "      {{- end }}\n      {{- if .Values.topologySpread.enabled }}\n"
+        text = swap(DEPLOYMENT, site, f"      {{{{- end }}}}\n      {comment}\n      {{{{- if .Values.topologySpread.enabled }}}}\n")
+        write_chart(root, templates__deployment_yaml=text)
+        result = run(root)
+        assert result.returncode == 0, (comment, result.stdout)
+
+
+INVALID_COMMENTS = (
+    "{{ /* c */ }}",
+    "{{/* c */ }}",
+    "{{ /* c */}}",
+    "{{-/* c */}}",
+    "{{-  /* c */}}",
+    "{{/* c */  -}}",
+    "{{/* x */ y */}}",
+    "{{/*/}}",
+    "{{/* unclosed }}",
+    "{{ 1 /* c */ }}",
+)
+
+
+def test_a_comment_spelling_helm_refuses_is_refused(tmp_path):
+    for index, comment in enumerate(INVALID_COMMENTS):
+        root = tmp_path / f"i{index}"
+        root.mkdir()
+        text = swap(DEPLOYMENT, "      containers:\n", f"      {comment}\n      containers:\n")
+        write_chart(root, templates__deployment_yaml=text)
+        refused_for_comment(run(root), comment)
+
+
+def test_an_unterminated_literal_in_an_action_is_refused(tmp_path):
+    for index, action in enumerate(('{{ "x }}', "{{ `x }}", "{{ 'x }}", '{{ "x\ny" }}')):
+        root = tmp_path / f"u{index}"
+        root.mkdir()
+        text = swap(DEPLOYMENT, "      containers:\n", f"      # {action}\n      containers:\n")
+        write_chart(root, templates__deployment_yaml=text)
+        result = run(root)
+        assert result.returncode == 1, (action, result.stdout)
+        assert "literal" in findings_of(result), (action, result.stdout)
+
+
+def test_a_comment_opener_inside_a_literal_does_not_start_a_comment(tmp_path):
+    """Helm renders `{{ "{{/*" | quote }}` as the text `"{{/*"`. A scan that treats the
+    inner `{{/*` as a comment would blank every line to the next `*/`, and refuse a
+    chart that has no such `*/` (an unclosed comment)."""
+    for index, action in enumerate(
+        (
+            '{{ "{{/*" | quote }}',
+            "{{ `{{/*` | quote }}",
+            '{{ "}}" | quote }}',
+            '{{ printf "%s}}" "x" | quote }}',
+            '{{ "*/}}" | quote }}',
+            '{{ "x\\"}}" | quote }}',
+        )
+    ):
+        root = tmp_path / f"l{index}"
+        root.mkdir()
+        text = swap(
+            DEPLOYMENT,
+            "  name: {{ .Chart.Name }}\n",
+            f"  name: {{{{ .Chart.Name }}}}\n  annotations:\n    note: {action}\n",
+        )
+        write_chart(root, templates__deployment_yaml=text)
+        result = run(root)
+        assert result.returncode == 0, (action, result.stdout)
+
+
+# --- the two kind readers
+
+KIND_COMMENT = "{{/*\nkind: NetworkPolicy\n*/}}\n"
+
+
+def test_a_kind_line_inside_a_comment_cannot_supply_the_network_policy(tmp_path):
+    """RED on origin/main: `declared_kinds` read the line, so the policy half passed a
+    chart whose only NetworkPolicy is a comment."""
+    write_chart(tmp_path, templates__networkpolicy_yaml=KIND_COMMENT)
+    refused_for_comment(run(tmp_path, part=POLICY), "policy half")
+    refused_for_comment(run(tmp_path), "baseline half")
+
+
+def test_a_comment_trim_that_joins_a_kind_line_away_is_refused(tmp_path):
+    """Helm renders `x: 1 kind: NetworkPolicy`, which is no top-level kind. RED on
+    origin/main: the column-0 line was counted."""
+    write_chart(tmp_path, templates__networkpolicy_yaml="x: 1 {{- /* a\nb */ -}}\nkind: NetworkPolicy\n")
+    result = run(tmp_path, part=POLICY)
+    refused_for_comment(result, "joined kind")
+    assert "trim glues line" in findings_of(result), result.stdout
+
+
+def test_a_second_deployment_kind_inside_a_comment_is_refused_not_dropped(tmp_path):
+    """The raw reader counted it as a second Deployment and refused. Stripping must not
+    turn that refusal into a pass without saying why (ADR-1898)."""
+    write_chart(tmp_path, templates__extra_yaml="{{/*\nkind: Deployment\n*/}}\n")
+    for part in (BASELINE, POLICY):
+        refused_for_comment(run(tmp_path, part=part), part)
+
+
+def test_an_indented_deployment_kind_inside_a_comment_is_refused_not_dropped(tmp_path):
+    write_chart(tmp_path, templates__extra_yaml="{{/*\n  kind: Deployment\n*/}}\n")
+    for part in (BASELINE, POLICY):
+        refused_for_comment(run(tmp_path, part=part), part)
+
+
+def test_a_comment_with_no_key_or_kind_line_in_a_kind_reader_file_is_not_refused(tmp_path):
+    prose = "{{/*\nThis file holds the policy.\nIt is off by default.\n*/}}\n"
+    write_chart(tmp_path, templates__networkpolicy_yaml=prose + NETWORK_POLICY)
+    for part in (BASELINE, POLICY):
+        assert run(tmp_path, part=part).returncode == 0, part
+
+
+def test_a_comment_shape_helm_refuses_in_a_kind_reader_file_is_refused(tmp_path):
+    write_chart(tmp_path, templates__networkpolicy_yaml="{{/* c */ }}\n" + NETWORK_POLICY)
+    for part in (BASELINE, POLICY):
+        refused_for_comment(run(tmp_path, part=part), part)
+
+
+def test_the_nine_line_breaks_in_a_kind_reader_file_are_refused(tmp_path):
+    """The two readers still called `splitlines()` on raw text: a phantom
+    `kind: NetworkPolicy` after one of the nine, inside a comment, was counted."""
+    for index, c in enumerate(TEMPLATE_BREAKS):
+        root = tmp_path / f"n{index}"
+        root.mkdir()
+        write_chart(
+            root, templates__networkpolicy_yaml=f"{{{{/* a{c}kind: NetworkPolicy */}}}}\n"
+        )
+        result = run(root, part=POLICY)
+        assert result.returncode == 1, (repr(c), result.stdout)
+        assert f"U+{ord(c):04X}" in findings_of(result), (repr(c), result.stdout)
+
+
+def test_a_comment_in_a_values_free_chart_without_a_deployment_is_still_judged(tmp_path):
+    """A chart with no Deployment and an unreadable template is refused, not skipped."""
+    write_chart(
+        tmp_path,
+        templates__deployment_yaml=None,
+        templates__networkpolicy_yaml="{{/* c */ }}\n" + NETWORK_POLICY,
+    )
+    result = run(tmp_path, part=POLICY)
+    assert result.returncode == 1, result.stdout
+    assert "comment" in findings_of(result)
+
+
+def test_a_finding_after_a_multi_line_comment_cites_the_line_a_person_sees(tmp_path):
+    """The strip joins and drops lines; `file:line` in a finding must still be the line
+    of the original file."""
+    comment = "      {{/*\n      one\n      two\n      */}}\n"
+    text = swap(DEPLOYMENT, "      automountServiceAccountToken: false\n", comment + "      automountServiceAccountToken: true\n")
+    write_chart(tmp_path, templates__deployment_yaml=text)
+    result = run(tmp_path)
+    assert result.returncode == 1, result.stdout
+    line = next(n for n, l in enumerate(text.splitlines(), 1) if "automountServiceAccountToken: true" in l)
+    assert f"deployment.yaml:{line}" in findings_of(result), result.stdout
+
+
+def test_a_left_trim_joins_the_value_onto_its_key_as_helm_does(tmp_path):
+    """Helm renders `terminationGracePeriodSeconds: 35`: `{{-` removes the newline before
+    it and ` 35` follows the comment. GREEN. Without the left trim the gate saw an empty
+    value and refused an honest chart."""
+    joined = "      terminationGracePeriodSeconds:\n      {{- /* c */}} 35\n"
+    write_chart(tmp_path, templates__deployment_yaml=swap(DEPLOYMENT, GRACE_BLOCK, joined))
+    result = run(tmp_path)
+    assert result.returncode == 0, result.stdout
+
+
+def test_a_kind_line_after_a_comment_on_its_own_line_is_counted_as_a_second_deployment(tmp_path):
+    """RED on origin/main: `{{/* c */}}kind: Deployment` starts with `{{`, so the line
+    reader never saw the Deployment Helm renders, and the second pod spec went unjudged."""
+    write_chart(tmp_path, templates__extra_yaml="{{/* c */}}kind: Deployment\n")
+    result = run(tmp_path)
+    assert result.returncode == 1, result.stdout
+    assert "2 templates declare `kind: Deployment`" in findings_of(result), result.stdout
+
+
+def test_an_indented_deployment_kind_after_a_comment_is_unattributed(tmp_path):
+    """RED on origin/main: the same line reader skipped the indented kind, so a template
+    holding it and no top-level `kind:` fell to `renders no Deployment`."""
+    write_chart(tmp_path, templates__extra_yaml="{{/* c */}}  kind: Deployment\n")
+    result = run(tmp_path)
+    assert result.returncode == 1, result.stdout
+    assert "an indent this gate cannot attribute" in findings_of(result), result.stdout
+
+
+def test_a_network_policy_kind_after_a_comment_is_counted(tmp_path):
+    """The green beside the reds above: Helm renders the NetworkPolicy, so the policy half
+    passes. On origin/main it refused a chart that has one."""
+    write_chart(
+        tmp_path,
+        templates__networkpolicy_yaml="{{/* c */}}kind: NetworkPolicy\nmetadata:\n  name: x\n",
+    )
+    assert run(tmp_path, part=POLICY).returncode == 0

@@ -190,6 +190,7 @@ jobs:
     permissions:
       contents: read
       checks: read
+      actions: read
 
   # THE PASSTHROUGH EVERY OTHER REPOSITORY NEEDS TOO, written here first because
   # this repository is a caller like any other. A reusable workflow cannot read a
@@ -214,6 +215,7 @@ jobs:
     permissions:
       contents: read
       checks: read
+      actions: read
     secrets:
       RELEASE_APP_CLIENT_ID: ${{ secrets.RELEASE_APP_CLIENT_ID }}
       RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
