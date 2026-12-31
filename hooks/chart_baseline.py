@@ -273,6 +273,10 @@ GUARD_UNMODELLED = "unmodelled"
 # `as_boolean` (yaadgaar 614): the YAML 1.1 bool words in their exact three spellings,
 # as Helm reads them, and nothing else. `y` and `n` are left out on purpose: the gate
 # only ever tightened (ADR-1898), and it refused them before this set existed.
+# The sibling set `YAML_FALSE_WORDS` below lists `n` and `N`, and the two differ on
+# purpose (yaadgaar 1469, ruled by Max 2026-12-31): `as_boolean` REFUSES `y`, `Y`, `n`
+# and `N` (fail-closed, ADR-1898), while `is_truthy` reads `n` and `N` as false.
+# Do not unify the sets without a reviewed change; the pinning test fails if you do.
 YAML_BOOLEAN_TRUE = frozenset({"true", "True", "TRUE", "yes", "Yes", "YES", "on", "On", "ON"})
 YAML_BOOLEAN_FALSE = frozenset(
     {"false", "False", "FALSE", "no", "No", "NO", "off", "Off", "OFF"}
@@ -280,6 +284,9 @@ YAML_BOOLEAN_FALSE = frozenset(
 # A guard's truth (yaadgaar 611): YAML 1.1 words in their exact spellings only, the
 # integer zero in each base, and the float form, as the resolver Helm uses reads
 # them. `is_truthy` is the only reader.
+# This set lists `n` and `N`; `YAML_BOOLEAN_FALSE` above does not, and `as_boolean`
+# refuses `n` (fail-closed, ADR-1898). The difference is deliberate (yaadgaar 1469):
+# `is_truthy` has no refusal path, so a guard spelled `n` reads as off here.
 YAML_FALSE_WORDS = frozenset(
     {"n", "N", "no", "No", "NO", "false", "False", "FALSE", "off", "Off", "OFF"}
 )
