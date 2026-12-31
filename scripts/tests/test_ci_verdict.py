@@ -802,6 +802,7 @@ def check_run(run_id, conclusion="success", status="completed", at="2026-09-06T0
         "conclusion": conclusion,
         "completed_at": at if status == "completed" else None,
         "head_sha": SHA,
+        "app": {"id": 15368, "slug": "github-actions"},
         "details_url": (
             f"https://github.com/yadgarhq/actions/actions/runs/{run_id}"
             f"/job/10141{run_id[-4:]}"
@@ -2221,3 +2222,161 @@ def test_535_a_rerun_attempt_of_an_admitted_run_is_waited_for():
         gate(edited_needs(), by_name(runs), budget=600, sleep=clock.sleep, clock=clock)
     assert "'failure'" in str(exc.value)
     assert clock.sleeps
+
+
+# ---------------------------------------------------------------------------
+# yaadgaar 600: a `ci / *` check run of a FOREIGN producer is refused
+# ---------------------------------------------------------------------------
+#
+# A check run is attributed to this repository's Actions only when ALL of:
+# `app.id` is 15368 (`github-actions`), `app.slug` is `github-actions`, and
+# `details_url` is `https://github.com/<this repo>/actions/runs/<n>/job/<n>`.
+# Any entry named `ci / ...` that fails one is UNATTRIBUTABLE, and the gate
+# refuses rather than ignoring it: ignoring a red one would let an attacker
+# hide a verdict, and counting a green one would let them forge it. A refusal
+# only reddens the run, so it is never a pass. Entries not named `ci / ...`
+# belong to other checks and are not looked at.
+#
+# THE WORKFLOW PATH IS NOT BOUND. The check-run payload carries no workflow
+# path, and reading `GET /actions/runs/{id}` needs `actions: read`, which
+# `ci-pr.yaml` and the twenty callers do not grant. See the PR's Risk section.
+
+FOREIGN_APP = {"id": 1234567, "slug": "some-other-app"}
+
+
+def _foreign_variants():
+    """Each a full green run whose `ci / passed` was produced by someone else."""
+    def with_passed(mutate):
+        runs = full_run("34007298356", "success")
+        mutate(runs[-1])
+        return runs
+
+    def other_app(r):
+        r["app"] = dict(FOREIGN_APP)
+
+    def spoofed_slug(r):
+        r["app"] = {"id": 1234567, "slug": "github-actions"}
+
+    def spoofed_id(r):
+        r["app"] = {"id": 15368, "slug": "some-other-app"}
+
+    def no_app(r):
+        r.pop("app")
+
+    def null_app(r):
+        r["app"] = None
+
+    def other_repo(r):
+        r["details_url"] = "https://github.com/evil/actions/actions/runs/34007298356/job/1"
+
+    def external_url(r):
+        r["details_url"] = "https://ci.example.com/actions/runs/34007298356/job/1"
+
+    def no_job(r):
+        r["details_url"] = "https://github.com/yadgarhq/actions/actions/runs/34007298356"
+
+    def no_url(r):
+        r["details_url"] = None
+
+    def suffix_repo(r):
+        r["details_url"] = "https://github.com/yadgarhq/actions-evil/actions/runs/34007298356/job/1"
+
+    def prefixed_host(r):
+        r["details_url"] = "https://github.com.evil.io/yadgarhq/actions/actions/runs/34007298356/job/1"
+
+    def trailing_junk(r):
+        r["details_url"] = r["details_url"] + "/../../../../evil/x"
+
+    return {
+        "trailing-junk": with_passed(trailing_junk),
+        "other-app": with_passed(other_app),
+        "spoofed-slug": with_passed(spoofed_slug),
+        "spoofed-id": with_passed(spoofed_id),
+        "no-app": with_passed(no_app),
+        "null-app": with_passed(null_app),
+        "other-repo": with_passed(other_repo),
+        "external-url": with_passed(external_url),
+        "no-job-segment": with_passed(no_job),
+        "no-url": with_passed(no_url),
+        "suffixed-repo": with_passed(suffix_repo),
+        "prefixed-host": with_passed(prefixed_host),
+    }
+
+
+FOREIGN = _foreign_variants()
+
+
+@pytest.mark.parametrize("shape", sorted(FOREIGN))
+def test_600_a_foreign_ci_passed_is_refused_not_carried(shape):
+    """The only green on the commit is a forged one: the text-only edit refuses."""
+    runs = FOREIGN[shape]
+    with pytest.raises(ci_verdict.Refused) as exc:
+        gate(edited_needs(), by_name(lambda: runs))
+    assert "unattributable" in str(exc.value)
+
+
+@pytest.mark.parametrize("shape", sorted(FOREIGN))
+def test_600_a_foreign_run_beside_a_real_green_is_refused_not_ignored(shape):
+    """A real green stands on the commit, and a forged entry sits beside it.
+
+    Refusing (never passing) is the safe direction: the forged entry cannot
+    turn the gate green, and it cannot be quietly ignored either.
+    """
+    runs = full_run("34007298356", "success", at="2026-09-06T02:40:00Z") + FOREIGN[shape]
+    with pytest.raises(ci_verdict.Refused) as exc:
+        gate(edited_needs(), by_name(lambda: runs))
+    assert "unattributable" in str(exc.value)
+
+
+def test_600_a_foreign_ci_sentinel_cannot_admit_a_run():
+    """A foreign workflow posting `ci / precommit` success next to its own `ci / passed`."""
+    forged = [job_run("34009111111", "precommit")]
+    forged[0]["app"] = dict(FOREIGN_APP)
+    runs = text_only_done(EDIT_1, "success") + forged
+    with pytest.raises(ci_verdict.Refused) as exc:
+        gate(edited_needs(), by_name(lambda: runs))
+    assert "unattributable" in str(exc.value)
+
+
+def test_600_a_foreign_in_progress_entry_refuses_without_waiting():
+    """Not a pending sibling to wait for: a forged entry never makes the gate wait."""
+    clock = Clock()
+    forged = job_run("34009222222", "detect", status="in_progress", conclusion=None)
+    forged["app"] = dict(FOREIGN_APP)
+    runs = full_run("34007298356", "success") + [forged]
+    with pytest.raises(ci_verdict.Refused) as exc:
+        gate(edited_needs(), by_name(lambda: runs), budget=1800, sleep=clock.sleep, clock=clock)
+    assert "unattributable" in str(exc.value)
+    assert clock.sleeps == []
+
+
+def test_600_other_checks_by_other_apps_are_not_ours_to_refuse():
+    """CodeQL, Codecov and the like do not start with `ci / `. They are left alone."""
+    other = check_run("34009333333", "failure")
+    other["name"] = "codecov/patch"
+    other["app"] = dict(FOREIGN_APP)
+    other["details_url"] = "https://app.codecov.io/gh/yadgarhq/actions/pull/1"
+    runs = [check_run(OWN_RUN, None, status="in_progress")] + full_run("34007298356", "success") + [other]
+    ok, rows, _ = gate(edited_needs(), by_name(lambda: runs))
+    assert ok, [r for r in rows if not r[4]]
+
+
+def test_600_the_real_producer_still_passes():
+    """The control for the cases above: the same shapes with the real producer pass."""
+    runs = [check_run(OWN_RUN, None, status="in_progress")] + full_run("34007298356", "success")
+    ok, rows, _ = gate(edited_needs(), by_name(lambda: runs))
+    assert ok, [r for r in rows if not r[4]]
+
+
+def test_600_a_rerun_attempt_url_is_attributable():
+    runs = [check_run(OWN_RUN, None, status="in_progress")] + full_run("34007298356", "success")
+    for r in runs:
+        r["details_url"] = r["details_url"].replace("/runs/34007298356/", "/runs/34007298356/attempts/2/")
+    ok, rows, _ = gate(edited_needs(), by_name(lambda: runs))
+    assert ok, [r for r in rows if not r[4]]
+
+
+def test_600_the_attribution_is_case_blind_on_the_repo_name_only():
+    runs = [check_run(OWN_RUN, None, status="in_progress")] + full_run("34007298356", "success")
+    ok, _rows, _ = gate(edited_needs(), by_name(lambda: runs), repo="YadgarHQ/Actions")
+    assert ok
