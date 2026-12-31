@@ -323,6 +323,13 @@ KIND_LINE = re.compile(
 INDENTED_DEPLOYMENT_LINE = re.compile(
     r"^\s+kind:\s*[\"']?Deployment[\"']?\s*(?:#.*)?$"
 )
+# yaadgaar 1472. An INDENTED `kind:` line with an action after the key that
+# `INDENTED_DEPLOYMENT_LINE` does not match: `  kind: Deployment {{ .x }}` renders a
+# Deployment for an empty `x`, `  kind: {{ .k }}` renders any kind. See
+# `indented_kind_action`, which `unattributed_deployments` reads beside it.
+INDENTED_KIND_LINE = re.compile(
+    r"^\s+kind:\s*[\"']?[A-Za-z][A-Za-z0-9]*[\"']?\s*(?:#.*)?$"
+)
 # yaadgaar 1465. A column-0 `kind:` line `KIND_LINE` does not match because a `{{ }}` action
 # sits after the key. MEASURED on helm v4.3.3 with no trim: `kind: Deployment {{ .x }}`
 # renders `kind: Deployment ` for an empty `.x`, and `kind: {{ .k }}` renders any kind.
@@ -2142,6 +2149,15 @@ def unreadable_kind_lines(templates: Path) -> list:
     return found
 
 
+def indented_kind_action(line: str) -> bool:
+    """An indented `kind:` line an action follows, which no indented regex reads (1472)."""
+    return (
+        line.lstrip().startswith("kind:")
+        and "{{" in line
+        and INDENTED_KIND_LINE.match(line) is None
+    )
+
+
 def unattributed_deployments(templates: Path) -> list:
     """Template files with a YAML DOCUMENT holding an INDENTED `kind: Deployment`
     and NO column-0 `kind:` of its own.
@@ -2171,7 +2187,10 @@ def unattributed_deployments(templates: Path) -> list:
         for lines in documents:
             if any(KIND_LINE.match(line) for line in lines):
                 continue
-            if any(INDENTED_DEPLOYMENT_LINE.match(line) for line in lines):
+            if any(
+                INDENTED_DEPLOYMENT_LINE.match(line) or indented_kind_action(line)
+                for line in lines
+            ):
                 found.append(path)
                 break
     return found

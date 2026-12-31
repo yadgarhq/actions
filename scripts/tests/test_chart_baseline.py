@@ -4201,3 +4201,68 @@ def test_a_kind_line_an_action_does_not_reach_is_not_refused(tmp_path):
     base.mkdir()
     write_chart(base)
     assert run(base).returncode == 0
+
+
+# --- an action after the value on an INDENTED `kind:` line (yaadgaar 1472)
+#
+# `INDENTED_DEPLOYMENT_LINE` feeds `unattributed_deployments`: a document with no
+# column-0 `kind:` and an indented `kind: Deployment` is refused, never skipped. An
+# action after the value (`  kind: Deployment {{ .Values.x }}`) renders a Deployment
+# for an empty `x` (measured on helm v4.3.3, yaadgaar 1465) but the regex did not match
+# it, so that document dropped to "renders no Deployment" in silence. ADR-1898.
+
+INDENTED_KIND_ACTION_LINES = (
+    "  kind: Deployment {{ .Values.x }}",
+    "  kind: Deployment{{ .Values.x }}",
+    '  kind: "Deployment" {{ .Values.x }}',
+    "  kind: {{ .Values.k }}",
+    "  kind: Deployment {{ .Values.x }} # c",
+)
+
+
+def indented_kind_document(line):
+    return f"{{{{- if .Values.enabled }}}}\n  apiVersion: apps/v1\n{line}\n  metadata:\n    name: chart\n{{{{- end }}}}\n"
+
+
+def test_an_action_after_an_indented_kind_value_with_no_top_level_kind_is_refused(tmp_path):
+    """RED on origin/main: the document is skipped as "renders no Deployment"."""
+    for index, line in enumerate(INDENTED_KIND_ACTION_LINES):
+        root = tmp_path / f"v{index}"
+        root.mkdir()
+        write_chart(root, templates__deployment_yaml=indented_kind_document(line))
+        for part in (BASELINE, POLICY):
+            result = run(root, part=part)
+            assert result.returncode == 1, (line, part, result.stdout)
+            assert "renders no Deployment" not in result.stdout, (line, part)
+            assert "at an indent this gate cannot attribute" in findings_of(result), (line, part, result.stdout)
+
+
+def test_an_indented_kind_action_in_a_later_document_with_no_top_level_kind_is_refused(tmp_path):
+    write_chart(
+        tmp_path,
+        templates__hpa_yaml=HPA + "---\n" + indented_kind_document(INDENTED_KIND_ACTION_LINES[0]),
+    )
+    result = run(tmp_path)
+    assert result.returncode == 1, result.stdout
+    assert "at an indent this gate cannot attribute" in findings_of(result), result.stdout
+
+
+def test_an_indented_kind_a_document_attributes_or_that_is_no_action_is_not_refused(tmp_path):
+    """The greens: a nested `kind:` under a column-0 `kind:` (the HPA shape), a plain
+    other kind, a YAML comment holding an action, a `{{/* */}}` comment, a comment line."""
+    cases = {
+        "under a top-level kind": "kind: ConfigMap\nspec:\n  kind: {{ .Values.k }}\n",
+        "plain other kind": "  kind: ConfigMap\n",
+        "yaml comment": "  kind: ConfigMap # {{ .Values.x }}\n",
+        "template comment": "  kind: ConfigMap {{/* note */}}\n",
+        "comment line": "  # kind: Deployment {{ .Values.x }}\n",
+        "other key": "  kinds: {{ .Values.k }}\n",
+        "no action": "  kind: Config Map\n",
+    }
+    for index, (label, body) in enumerate(cases.items()):
+        root = tmp_path / f"g{index}"
+        root.mkdir()
+        write_chart(root, templates__extra_yaml=f"apiVersion: v1\n{body}")
+        for part in (BASELINE, POLICY):
+            result = run(root, part=part)
+            assert "cannot attribute" not in result.stdout, (label, part, result.stdout)
