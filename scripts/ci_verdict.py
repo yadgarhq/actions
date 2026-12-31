@@ -596,16 +596,19 @@ def standing_verdict(payload, run_id, check_name, admitted=None, text_only=froze
 # gets only the full `synchronize` run. The wait is left for a human editing
 # a body while a push is still being checked.
 
-# THE BOUND, ten minutes (ADR-1033). The longest successful pull request runs
-# measured on 2026-10-27 were `store` 1128 s and `iam` 1011 s, so a text-only
-# edit racing one of those still refuses at the bound. That is accepted: with
-# the producer editing first, the wait serves only a human edit race, and a
-# waiting `passed` holds one of the organisation's runner slots for as long
-# as it waits. `ci-pr.yaml` gives `passed` a `timeout-minutes` above this
-# bound. `CARRY_FORWARD_WAIT_SECONDS` overrides it; no value of it turns a
-# red commit green, because the bound only decides how long to wait before a
-# refusal.
-DEFAULT_WAIT_SECONDS = 600
+# THE BOUND, twenty-five minutes (ADR-1033, raised by Max's ruling of
+# 2026-11-07 on yaadgaar 535). The longest successful pull request runs
+# measured on 2026-10-27 were `store` 1128 s and `iam` 1011 s, and the first
+# bound, 600 s, refused a text-only edit that raced either. 1500 s leaves
+# margin over the slowest. A waiting `passed` holds one of the organisation's
+# runner slots for as long as it waits, which is why the bound stops there
+# (ADR-1033 rejected 1800 s). `ci-pr.yaml` gives `passed` a `timeout-minutes`
+# of the bound plus five minutes, and `test_ci_verdict.py` pins that margin. A
+# full run that outlasts the bound still refuses, and the refusal says the run
+# is still checking; it never passes. `CARRY_FORWARD_WAIT_SECONDS` overrides
+# the bound; no value of it turns a red commit green, because the bound only
+# decides how long to wait before a refusal.
+DEFAULT_WAIT_SECONDS = 1500
 POLL_SECONDS = 30
 
 # The unfiltered listing pages at 100. Ten pages is far past any real commit;
