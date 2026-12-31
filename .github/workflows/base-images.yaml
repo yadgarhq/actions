@@ -76,7 +76,7 @@ jobs:
       # `versions.yaml`, at the commit this workflow runs at.
       - name: the tool versions this job installs (versions.yaml)
         id: versions
-        run: python3 scripts/tool_versions.py versions.yaml >> "$GITHUB_OUTPUT"
+        run: python3 -E -s scripts/tool_versions.py versions.yaml >> "$GITHUB_OUTPUT"
 
       # yaadgaar 565: trivy-action's own `setup-trivy` runs trivy `main`'s
       # `install.sh`, which exits 6 on a cache miss. This installs the release
@@ -320,7 +320,7 @@ jobs:
           set -uo pipefail
           REPO="${OWNER}/${IMAGE_NAME}"
           TOKEN=$(curl -sf "https://ghcr.io/token?scope=repository:${REPO}:pull&service=ghcr.io" \
-                  | python3 -c 'import sys,json;print(json.load(sys.stdin).get("token",""))' 2>/dev/null || true)
+                  | python3 -I -c 'import sys,json;print(json.load(sys.stdin).get("token",""))' 2>/dev/null || true)
 
           CODE=000
           if [ -n "$TOKEN" ]; then

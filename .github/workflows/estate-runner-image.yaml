@@ -76,7 +76,7 @@ jobs:
       # `versions.yaml`, at the commit this workflow runs at.
       - name: the tool versions this job installs (versions.yaml)
         id: versions
-        run: python3 scripts/tool_versions.py versions.yaml >> "$GITHUB_OUTPUT"
+        run: python3 -E -s scripts/tool_versions.py versions.yaml >> "$GITHUB_OUTPUT"
 
       # yaadgaar 565: trivy-action's own `setup-trivy` runs trivy `main`'s
       # `install.sh`, which exits 6 on a cache miss. This installs the release
@@ -162,7 +162,7 @@ jobs:
       # THE GATE, AND IT RUNS BEFORE ANYTHING IS PUBLISHED. Red only when our
       # layers add a finding the base did not carry.
       - name: our layers must add no new CRITICAL or HIGH
-        run: python3 scripts/scan_delta.py base-scan.json image-scan.json
+        run: python3 -E -s scripts/scan_delta.py base-scan.json image-scan.json
 
       # ONLY NOW. The layers are already in the build cache, so this re-uses
       # them rather than rebuilding.
@@ -348,7 +348,7 @@ jobs:
             echo "::error::That is a network fault and says NOTHING about this package's visibility."
             exit 1
           fi
-          if ! token=$(printf '%s' "$body" | python3 -c 'import sys,json; print(json.load(sys.stdin).get("token") or "")'); then
+          if ! token=$(printf '%s' "$body" | python3 -I -c 'import sys,json; print(json.load(sys.stdin).get("token") or "")'); then
             echo "::error::ghcr.io answered the token endpoint with something that is not a JSON object."
             echo "::error::That is a transport or proxy fault and says NOTHING about this package's visibility."
             exit 1

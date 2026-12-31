@@ -114,7 +114,7 @@ jobs:
       # under test, read before setup-python because its version is in there.
       - name: the tool versions this job installs (versions.yaml)
         id: versions
-        run: python3 scripts/tool_versions.py versions.yaml >> "$GITHUB_OUTPUT"
+        run: python3 -E -s scripts/tool_versions.py versions.yaml >> "$GITHUB_OUTPUT"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ steps.versions.outputs.python }}
@@ -150,7 +150,7 @@ jobs:
           curl -sSfL -o "$file" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
           echo "${SHA256}  ${file}" | sha256sum -c -
           sudo tar -xzf "$file" -C /usr/local/bin gitleaks
-      - run: python3 -m pytest scripts/tests/ -q
+      - run: python3 -I -m pytest scripts/tests/ -q
 
   # YAADGAAR 473. `seed-declaration.yaml` had no run anywhere: no consumer calls it
   # (it is optional, for adopting organisations) and nothing here exercised it, so

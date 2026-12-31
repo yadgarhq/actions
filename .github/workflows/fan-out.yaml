@@ -101,7 +101,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           DRY_RUN: ${{ inputs.dry_run }}
           REF: ${{ github.ref }}
-        run: python3 scripts/fan_out.py mode
+        run: python3 -E -s scripts/fan_out.py mode
 
       # BOTH OR NEITHER, and red when absent: this workflow has no other job to
       # do, so a missing credential is a failure, not a skip.
@@ -145,7 +145,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.lister.outputs.token }}
           OWNER: ${{ github.repository_owner }}
-        run: python3 scripts/fan_out.py enumerate --owner "$OWNER" --out "$RUNNER_TEMP/repos.json"
+        run: python3 -E -s scripts/fan_out.py enumerate --owner "$OWNER" --out "$RUNNER_TEMP/repos.json"
 
       # TOKEN TWO: THE CONSUMERS AND NOTHING ELSE. Scoped by `repositories:` to
       # the names the step above found, so it cannot reach `actions` itself or
@@ -182,15 +182,15 @@ jobs:
             tag="$REF_NAME"
           fi
           if [ -z "$tag" ]; then
-            tag=$(git tag -l 'v*' | python3 scripts/fan_out.py greatest)
+            tag=$(git tag -l 'v*' | python3 -E -s scripts/fan_out.py greatest)
           fi
           # Untrusted until this passes: strict ^vN.N.N$, before git, a path or
           # an argument sees it. A live run also needs the tag on main.
-          python3 scripts/fan_out.py check-tag -- "$tag"
+          python3 -E -s scripts/fan_out.py check-tag -- "$tag"
           if [ "$LIVE" = true ]; then
-            python3 scripts/fan_out.py on-main --tag "$tag"
+            python3 -E -s scripts/fan_out.py on-main --tag "$tag"
           else
-            python3 scripts/fan_out.py on-main --tag "$tag" --report-only
+            python3 -E -s scripts/fan_out.py on-main --tag "$tag" --report-only
           fi
           git show "refs/tags/${tag}:.pre-commit-hooks.yaml" > "$RUNNER_TEMP/manifest.yaml"
           args=(run --owner "$OWNER" --tag "$tag" --repos "$RUNNER_TEMP/repos.json"
@@ -198,7 +198,7 @@ jobs:
           if [ "$LIVE" = true ]; then
             args+=(--live)
           fi
-          python3 scripts/fan_out.py "${args[@]}"
+          python3 -E -s scripts/fan_out.py "${args[@]}"
 
   # ADR-1073: trigger the sweep, which waits out the soak itself. A failed
   # fan-out, a dry one, or a dispatch of this workflow triggers nothing.

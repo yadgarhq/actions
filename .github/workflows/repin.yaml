@@ -140,7 +140,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$UNDER_REVIEW" = "yadgarhq/actions" ]; then dir=.; else dir=.ci-actions; fi
-          python3 "$dir/scripts/tool_versions.py" "$dir/versions.yaml" >> "$GITHUB_OUTPUT"
+          python3 -E -s "$dir/scripts/tool_versions.py" "$dir/versions.yaml" >> "$GITHUB_OUTPUT"
 
       - name: where the planner is, and whether this repository has a manifest
         id: where
@@ -192,7 +192,7 @@ jobs:
           set -euo pipefail
           out="$RUNNER_TEMP/tags"
           mkdir -p "$out"
-          python3 "$DIR/repin.py" producers > "$RUNNER_TEMP/producers.txt"
+          python3 -E -s "$DIR/repin.py" producers > "$RUNNER_TEMP/producers.txt"
           while read -r producer; do
             [ -n "$producer" ] || continue
             gh api "repos/${OWNER}/${producer}/tags" --paginate --jq '.[].name' \
@@ -212,7 +212,7 @@ jobs:
           DIR: ${{ steps.where.outputs.dir }}
         run: |
           set -euo pipefail
-          python3 "$DIR/repin.py" plan "$RUNNER_TEMP/tags" \
+          python3 -E -s "$DIR/repin.py" plan "$RUNNER_TEMP/tags" \
             "$RUNNER_TEMP/repin_plan.json" "$RUNNER_TEMP/repin_body.md"
 
       # THE OFF SWITCH, and it has to be a step output rather than a condition on
@@ -296,7 +296,7 @@ jobs:
           TITLE: ${{ steps.plan.outputs.title }}
         run: |
           set -euo pipefail
-          python3 "$DIR/repin_publish.py" state "$BRANCH" "$TITLE"
+          python3 -E -s "$DIR/repin_publish.py" state "$BRANCH" "$TITLE"
 
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         if: steps.proposed.outputs.proceed == 'true'
@@ -323,7 +323,7 @@ jobs:
           CRATES: ${{ steps.plan.outputs.crates }}
         run: |
           set -euo pipefail
-          python3 "$DIR/repin.py" apply "$RUNNER_TEMP/repin_plan.json"
+          python3 -E -s "$DIR/repin.py" apply "$RUNNER_TEMP/repin_plan.json"
           if [ -f Cargo.lock ]; then
             read -r -a specs <<< "$CRATES"
             cargo update "${specs[@]}"
@@ -373,5 +373,5 @@ jobs:
         run: |
           set -euo pipefail
           parent=$(git rev-parse HEAD)
-          python3 "$DIR/repin_publish.py" publish "$BRANCH" "$TITLE" \
+          python3 -E -s "$DIR/repin_publish.py" publish "$BRANCH" "$TITLE" \
             "$RUNNER_TEMP/repin_body.md" "$parent"
