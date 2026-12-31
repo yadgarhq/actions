@@ -39,7 +39,7 @@ permissions:
   # CHECKS: READ IS LEDGER 685'S PRICE, AND IT IS PAID BY EVERY JOB IN THIS FILE.
   # Said here rather than left to be discovered: this block is the workflow's,
   # so the permission reaches `precommit`, `test`, `proto` and the rest in all
-  # twenty repositories that call this file, not only the `passed` job that
+  # all 49 repositories that call this file, not only the `passed` job that
   # reads it. That is a real widening and it was accepted deliberately.
   #
   # WHAT IT BUYS. On a text-only pull request edit most jobs skip and the body
@@ -70,9 +70,9 @@ permissions:
   # A CALLER CAN ONLY NARROW THIS, NEVER WIDEN IT. Declaring it here does not
   # grant it: each caller's `uses:` line carries its own `permissions:` block and
   # that block is the cap. Every consumer pins `contents: read` there today, so
-  # the assertion refuses loudly in those repositories rather than passing
-  # quietly — which is safe, because the short-circuit is inert until a caller
-  # also subscribes to `edited`. The sweep that adds `edited` must add
+  # the run does not start in those repositories (a `startup_failure`, so
+  # `ci / passed` never reports) rather than passing quietly. Every caller
+  # grants it on both `uses:` jobs. The sweep that adds `edited` must add
   # `checks: read` on the same line.
   checks: read
 
@@ -2987,7 +2987,7 @@ jobs:
   #   'refs/heads/main'" reads github.ref, which this gate has not been taught.
   #
   # So adding the job without teaching the resolver would refuse `ci / passed`
-  # in this repository and in all twenty consumers — an estate-wide red in
+  # in this repository and in all 49 callers — an estate-wide red in
   # place of a post-merge annotation. Teaching it changes what "may merge" means
   # everywhere, and the gate's own docstring requires a new reference to arrive
   # "together with the assertion that makes it a reason". That is a decision,
@@ -3015,6 +3015,17 @@ jobs:
         rust_parity,
       ]
     runs-on: ubuntu-latest
+    # JOB-LEVEL GRANT, `passed` ONLY. A job-level `permissions:` block REPLACES
+    # the workflow-level one, so `contents: read` and `checks: read` are
+    # repeated here. `actions: read` is deliberately NOT in the workflow-level
+    # block: that would reach `test` and the other jobs that run branch code.
+    # `passed` runs only the gate from the workflow's own commit. Every caller
+    # grants `actions: read` on both of its `uses:` jobs (ledger 1459); the
+    # grant is a cap, and a caller without it fails at startup.
+    permissions:
+      contents: read
+      checks: read
+      actions: read
     # ADR-1033: a text-only edit may wait here, bounded by
     # `ci_verdict.DEFAULT_WAIT_SECONDS` (600 s), for a full run on the same
     # commit. The wait holds a runner slot, so the job carries its own ceiling:
