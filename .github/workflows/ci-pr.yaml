@@ -3027,11 +3027,13 @@ jobs:
       checks: read
       actions: read
     # ADR-1033: a text-only edit may wait here, bounded by
-    # `ci_verdict.DEFAULT_WAIT_SECONDS` (600 s), for a full run on the same
-    # commit. The wait holds a runner slot, so the job carries its own ceiling:
-    # the bound plus five minutes for checkout, setup and the gate itself.
-    # `test_ci_verdict.py` pins that this stays above the bound.
-    timeout-minutes: 15
+    # `ci_verdict.DEFAULT_WAIT_SECONDS`, for a full run on the same commit. The
+    # wait holds a runner slot, so the job carries its own ceiling: the bound
+    # plus five minutes for checkout, setup and the gate itself. 30 minutes
+    # covers a bound of up to 1500 s (yaadgaar 535, ruled 2026-11-07), which a
+    # follow-up raises from 600 s. `test_ci_verdict.py` pins that this stays
+    # above the bound.
+    timeout-minutes: 30
     steps:
       # THE CHECKOUTS ARE THE `portability` AND `template` JOBS', deliberately
       # unchanged from them. `ci-pr.yaml` is a reusable workflow, so nothing from
