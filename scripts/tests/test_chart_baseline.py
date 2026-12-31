@@ -3251,8 +3251,6 @@ MISPLACED_DASHES = {
     "after a mapping entry": "a:" + NL + "  b: 1" + NL + "- x" + NL + "c: 1" + NL,
     "after an empty nested key": "a:" + NL + "  b:" + NL + "- x" + NL + "c: 1" + NL,
     "left of an indented sequence": "a:" + NL + "  - x" + NL + "- y" + NL + "c: 1" + NL,
-    # Valid YAML (the key `-x`), refused because the scan reads every `-` line as an item.
-    "a key that starts with a dash": "a:" + NL + "-x: 1" + NL + "c: 1" + NL,
 }
 
 
@@ -3275,3 +3273,128 @@ def test_the_gate_refuses_a_chart_whose_values_hold_a_dash_indicator(tmp_path):
     assert result.returncode == 1, result.stdout
     findings = findings_of(result)
     assert "cannot be read by this gate" in findings and repr("a: - x") in findings, result.stdout
+
+
+# THREE SHAPES AROUND A DASH (yaadgaar 1457). Measured 2026-12-31 on helm v4.3.3 and
+# helm v3.18.4 (tarball sha256 f8180838...966c1 verified against get.helm.sh), identical
+# on every row except the one marked.
+#
+# 1: a `-` item at the indent of a key that holds a value. `a: 1` + `- x` is "did not
+# find expected key" on both helms for a plain, quoted, flow, block-scalar, anchored,
+# tagged, aliased, null and empty value, with a comment or blank line between, with a
+# bare `-` or `-<TAB>x`. Read before, the dash popped nothing and `a` stayed `1`.
+DASH_AFTER_A_VALUE = {
+    "plain": "a: 1" + NL + "- x" + NL,
+    "plain, a sibling after": "a: 1" + NL + "- x" + NL + "b: 2" + NL,
+    "nested": "p:" + NL + "  a: 1" + NL + "  - x" + NL,
+    "double quoted": 'a: "1"' + NL + "- x" + NL,
+    "single quoted": "a: '1'" + NL + "- x" + NL,
+    "flow sequence": "a: [x]" + NL + "- y" + NL,
+    "flow mapping": "a: {x: 1}" + NL + "- y" + NL,
+    "block scalar": "a: |" + NL + "  t" + NL + "- y" + NL,
+    "anchor": "a: &x 1" + NL + "- y" + NL,
+    "tag": "a: !!str 1" + NL + "- y" + NL,
+    "null": "a: null" + NL + "- x" + NL,
+    "empty quotes": 'a: ""' + NL + "- x" + NL,
+    "a comment between": "a: 1" + NL + "# c" + NL + "- x" + NL,
+    "a blank line between": "a: 1" + NL + NL + "- x" + NL,
+    "a bare dash": "a: 1" + NL + "-" + NL,
+    "a tab after the dash": "a: 1" + NL + "-" + TAB + "x" + NL,
+    "after a sequence, a valued key": "a:" + NL + "- x" + NL + "b: 1" + NL + "- y" + NL,
+}
+
+
+def test_a_sequence_item_at_the_indent_of_a_valued_key_is_refused_and_named():
+    """RED before yaadgaar 1457: `a: 1` + `- x` was read, with `a` still `1`."""
+    gate = gate_module()
+    wrong = []
+    for name, text in DASH_AFTER_A_VALUE.items():
+        values = gate.scan_values(text)
+        dash = [row for row in text.splitlines() if row.lstrip().startswith("-")][-1]
+        number = text.splitlines().index(dash) + 1
+        if values.modelled or repr(dash) not in values.reason or f"line {number}" not in values.reason:
+            wrong.append((name, values.modelled, values.reason))
+    assert not wrong, wrong
+
+
+def test_a_sequence_that_belongs_to_its_key_is_still_read_after_a_valued_key():
+    gate = gate_module()
+    wrong = []
+    for name, text in (
+        ("an empty key owns the dash", "a: 1" + NL + "b:" + NL + "- x" + NL),
+        ("an item under a block scalar", "a: |" + NL + "  - t" + NL + "b: 1" + NL),
+    ):
+        values = gate.scan_values(text)
+        if not values.modelled:
+            wrong.append((name, values.reason))
+    assert not wrong, wrong
+
+
+# 2: a mapping key that starts with `-`. Helm reads `-x: 1`, `-1: 1`, `--: 1`, `-: 1`
+# and `--x: 1` as keys, at the top, after `a:`, after a scalar and after a sequence
+# (both helms). Only a dash followed by a blank or the end of the line is an item. ADR-1804
+# choice: REFUSE them everywhere rather than model them. Read before, at the top of a
+# file `-x: 1` suppressed every later line (so `b: 2` below it was not read), and nothing
+# said so. A model would LOOSEN what #277 refused after `a:` (ADR-1898 allows only
+# tightening) and no estate values file holds such a key. `---x` is on the same list:
+# helm v3.18.4 reads it as a key, helm v4.3.3 refuses it ("invalid Yaml document
+# separator"), and the scan used to skip it as a document marker.
+DASH_KEYS = {
+    "top level": "-x: 1" + NL + "b: 2" + NL,
+    "top level, last": "b: 2" + NL + "-x: 1" + NL,
+    "after an empty key": "a:" + NL + "-x: 1" + NL + "c: 1" + NL,
+    "after a scalar": "a: 1" + NL + "-x: 2" + NL,
+    "after a sequence": "a:" + NL + "- y" + NL + "-x: 2" + NL,
+    "nested": "p:" + NL + "  -x: 1" + NL + "  y: 2" + NL,
+    "a number": "-1: 1" + NL,
+    "two dashes": "--: 1" + NL,
+    "a lone dash": "-: 1" + NL,
+    "two dashes and a name": "a:" + NL + "--x: 1" + NL,
+    "a block value": "-x:" + NL + "  z: 1" + NL,
+    "a document marker with a name": "---x: 1" + NL + "b: 2" + NL,
+    "text, no colon": "a:" + NL + "  b: 1" + NL + "  -x" + NL,
+}
+
+
+def test_a_key_that_starts_with_a_dash_is_refused_and_named_never_read_as_an_item():
+    """RED before yaadgaar 1457: `-x: 1` at the top hid every later line."""
+    gate = gate_module()
+    wrong = []
+    for name, text in DASH_KEYS.items():
+        values = gate.scan_values(text)
+        row = [r for r in text.splitlines() if r.lstrip().startswith("-")][-1]
+        number = text.splitlines().index(row) + 1
+        if values.modelled or repr(row) not in values.reason or f"line {number}" not in values.reason:
+            wrong.append((name, values.modelled, values.reason))
+    assert not wrong, wrong
+
+
+def test_a_dash_item_and_a_dashed_value_are_still_read_after_the_key_rule():
+    gate = gate_module()
+    for text in ("a:" + NL + "- x" + NL + "b: 1" + NL, "a:" + NL + "  - x: 1" + NL + "b: 1" + NL, "a: -x" + NL + "b: 1" + NL):
+        assert gate.scan_values(text).modelled, text
+
+
+def test_a_document_marker_followed_by_a_name_is_no_marker():
+    """`...x: 1` is a key on both helms: the scan skipped the line as a marker."""
+    gate = gate_module()
+    values = gate.scan_values("...x: 1" + NL + "b: 2" + NL)
+    assert values.modelled and values.raw("...x") == "1" and values.raw("b") == "2", values
+    assert gate.scan_values("---" + NL + "a: 1" + NL).raw("a") == "1"
+    assert gate.scan_values("--- # c" + NL + "a: 1" + NL).raw("a") == "1"
+
+
+def test_the_gate_refuses_a_chart_whose_values_hold_a_dash_key_or_a_dash_after_a_value(tmp_path):
+    for index, (name, text, row) in enumerate(
+        (
+            ("after a value", "a: 1" + NL + "- x" + NL, "- x"),
+            ("a key", "-x: 1" + NL + "b: 2" + NL, "-x: 1"),
+        )
+    ):
+        root = tmp_path / f"c{index}"
+        root.mkdir()
+        write_chart(root, values_yaml=VALUES + text)
+        result = run(root)
+        assert result.returncode == 1, (name, result.stdout)
+        findings = findings_of(result)
+        assert "cannot be read by this gate" in findings and repr(row) in findings, (name, result.stdout)

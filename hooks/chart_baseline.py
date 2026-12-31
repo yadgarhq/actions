@@ -717,6 +717,11 @@ def scan_values(text: str) -> Values:
     # sequence the last item belonged to: the only owner a `-` written at that same
     # indent can continue (yaadgaar 586). Comments and blank lines do not move it.
     sequence_owner = None
+    # The indent of the key line above when it holds ANY non-empty value (scalar, flow,
+    # block scalar, anchor, tag, alias). A `-` item at that indent is invalid YAML
+    # (yaadgaar 1457). Unlike `scalar_indent` it survives the lines a block scalar or a
+    # flow collection suppresses, because those belong to the value.
+    valued_indent = None
 
     for char in HELM_REFUSED_CONTROLS:
         if char in text:
@@ -732,7 +737,7 @@ def scan_values(text: str) -> Values:
         indent = len(line) - len(body)
         if body.startswith("#"):
             continue
-        if body.startswith("---") or body.startswith("..."):
+        if body[:3] in ("---", "...") and body[3:4] in ("", " ", "\t"):
             if seen_content:
                 return Values({}, False, "more than one YAML document")
             continue
@@ -763,6 +768,7 @@ def scan_values(text: str) -> Values:
         # line scan would read a as `1`. Refused, never read: ADR-1898.
         previous, scalar_indent = scalar_indent, None
         owner_above, sequence_owner = sequence_owner, None
+        valued, valued_indent = valued_indent, None
         if (
             previous is not None
             and indent > previous
@@ -776,6 +782,29 @@ def scan_values(text: str) -> Values:
             )
 
         if body.startswith("-"):
+            if len(body) > 1 and body[1] not in YAML_BLANKS:
+                # NOT AN ITEM (yaadgaar 1457). A dash is a sequence indicator only
+                # before a blank or the end of the line. `-x: 1`, `-1: 1`, `--: 1`
+                # and `-: 1` are mapping KEYS on helm v4.3.3 and v3.18.4 (measured
+                # 2026-12-31), and this scan read them as items: at the top of a file
+                # that suppressed every later line. Refused everywhere, never modelled
+                # (ADR-1804, ADR-1898): a model would loosen what is refused today.
+                return Values(
+                    {},
+                    False,
+                    f"a line starting with `-` that is no sequence item, such as a key "
+                    f"named `-x`, which this scanner does not model (line {number}): "
+                    f"{line!r}",
+                )
+            if valued == indent:
+                # `a: 1` + `- x`: "did not find expected key" on helm v4.3.3 and
+                # v3.18.4 for every kind of value (yaadgaar 1457). Refused, never read.
+                return Values(
+                    {},
+                    False,
+                    f"a `-` sequence item at the indent of a key that holds a value, "
+                    f"which Helm refuses (line {number}): {line!r}",
+                )
             # A sequence item. Its parent is a sequence rather than a scalar, and
             # this scanner does not descend into one.
             open_reason, owner = scan_line(body)
@@ -801,9 +830,8 @@ def scan_values(text: str) -> Values:
                 # A dash left of, or level with, the key above that does not own it:
                 # `a:` + `  b: 1` + `- x`, `a:` + `  - x` + `- y`. Helm refuses
                 # these ("did not find expected key", measured 2026-12-31 on helm
-                # v4.3.3 and v3.18.4). `a:` + `-x: 1` is the one valid line in this
-                # branch (the key `-x`): refused with the rest, because this scan
-                # reads every `-` line as an item. Refused, never read: ADR-1898.
+                # v4.3.3 and v3.18.4). Refused, never read: ADR-1898. A key
+                # named `-x` never gets here: it is refused above (yaadgaar 1457).
                 return Values(
                     {},
                     False,
@@ -853,6 +881,7 @@ def scan_values(text: str) -> Values:
             opened.add(path)
             sequence_owner = (indent, path)
             continue
+        valued_indent = indent
         if value[0] == "-" and (len(value) == 1 or value[1] in YAML_BLANKS):
             # A BLOCK SEQUENCE ENTRY WHERE NONE IS ALLOWED (yaadgaar 1456). Helm
             # refuses `a: - x`, `a: -`, `a: -<TAB>x` and `a: - # c`: "block sequence
