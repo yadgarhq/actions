@@ -841,6 +841,105 @@ def test_two_templates_declaring_a_deployment_are_refused(tmp_path):
     assert "canary.yaml, deployment.yaml" in result.stdout
 
 
+# yaadgaar 1257. `declared_kinds` read an INDENTED `kind: Deployment` as a declaration,
+# so an autoscaling/v2 HPA whose block-style `scaleTargetRef:` names the Deployment it
+# scales read as a second Deployment, and the gate refused with "2 templates declare".
+# Every module chart ships an HPA (ADR-0483). Only a TOP-LEVEL `kind:` is the object's
+# kind. The pair below keeps the refusal for two real Deployments.
+
+HPA = """\
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: chart
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: chart
+  minReplicas: 1
+  maxReplicas: 3
+"""
+
+
+def test_an_hpa_scale_target_naming_a_deployment_is_not_a_second_deployment(tmp_path):
+    write_chart(tmp_path, templates__hpa_yaml=HPA)
+    result = run(tmp_path)
+    assert result.returncode == 0, result.stdout
+    assert "templates declare `kind: Deployment`" not in result.stdout
+    assert "1 charts, 1 judged" in result.stdout
+
+
+def test_an_hpa_beside_two_real_deployments_still_counts_two(tmp_path):
+    write_chart(
+        tmp_path, templates__hpa_yaml=HPA, templates__canary_yaml=DEPLOYMENT
+    )
+    result = run(tmp_path)
+    assert result.returncode == 1, result.stdout
+    assert "2 templates declare `kind: Deployment`" in result.stdout
+    assert "canary.yaml, deployment.yaml" in result.stdout
+    assert "hpa.yaml" not in result.stdout
+
+
+# An INDENTED `kind: Deployment` in a file with NO column-0 `kind:` at all (a body
+# rendered through `nindent`, an indented `{{- if }}` block) cannot be attributed to an
+# object. It must be REFUSED, never dropped to "renders no Deployment": a silent skip
+# would lose the coverage the loose match gave before yaadgaar 1257.
+
+INDENTED_ONLY = """\
+{{- if .Values.enabled }}
+  apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: chart
+{{- end }}
+"""
+
+
+def test_a_template_whose_only_deployment_kind_is_indented_is_refused(tmp_path):
+    write_chart(tmp_path, templates__deployment_yaml=INDENTED_ONLY)
+    for part in (BASELINE, POLICY):
+        result = run(tmp_path, part=part)
+        assert result.returncode == 1, result.stdout
+        assert "renders no Deployment" not in result.stdout
+        assert "at an indent this gate cannot attribute" in result.stdout
+        assert "deployment.yaml" in result.stdout
+
+
+def test_an_indented_deployment_kind_beside_a_top_level_kind_is_not_refused(tmp_path):
+    """The HPA shape: the indented line sits under another object's column-0 kind."""
+    write_chart(tmp_path, templates__hpa_yaml=HPA)
+    assert "cannot attribute" not in run(tmp_path).stdout
+
+
+# The attribution rule is per YAML DOCUMENT (`---` at column 0), not per file: a file
+# whose first document has a column-0 `kind:` must not excuse an indented
+# `kind: Deployment` in a later document that has none.
+
+HPA_THEN_INDENTED_DEPLOYMENT = HPA + "---\n" + INDENTED_ONLY
+
+TWO_DOCUMENTS_EACH_WITH_A_KIND = (
+    "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm\n---\n" + HPA
+)
+
+
+def test_a_later_document_with_only_an_indented_deployment_kind_is_refused(tmp_path):
+    write_chart(tmp_path, templates__hpa_yaml=HPA_THEN_INDENTED_DEPLOYMENT)
+    result = run(tmp_path)
+    assert result.returncode == 1, result.stdout
+    assert "at an indent this gate cannot attribute" in result.stdout
+    assert "hpa.yaml" in result.stdout
+
+
+def test_two_documents_each_with_a_kind_are_not_refused_for_a_nested_deployment(
+    tmp_path,
+):
+    write_chart(tmp_path, templates__hpa_yaml=TWO_DOCUMENTS_EACH_WITH_A_KIND)
+    result = run(tmp_path)
+    assert result.returncode == 0, result.stdout
+    assert "cannot attribute" not in result.stdout
+
+
 # ------------------------------------------- ledger 897: the false refusals
 #
 # EVERY CASE BELOW IS A PAIR ON THE SAME TREE — the legitimate shape PASSES and a

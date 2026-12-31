@@ -301,8 +301,21 @@ KEY_LINE = re.compile(r"^(?P<indent>[ ]*)(?P<key>[A-Za-z0-9_.\-]+):(?P<rest>.*)$
 # gate never judges, silently, since the assertions floor cannot see one chart in
 # a many-chart tree going dark while the rest still pass. Tolerating leading
 # space, an optional quote and a trailing comment closes all three.
+#
+# yaadgaar 1257 — THE LINE MUST START AT COLUMN 0. The object's kind is the document's
+# top-level key. An indented `kind:` is a nested field: an HPA's block-style
+# `scaleTargetRef:` holds `    kind: Deployment`, and reading it as a declaration
+# counted the HPA as a second Deployment and refused the chart. Anchoring on column 0
+# drops that false refusal and nothing else: two real top-level Deployments are still
+# two. `declared_kinds` therefore matches the raw line, not the stripped one.
 KIND_LINE = re.compile(
-    r"^\s*kind:\s*[\"']?(?P<kind>[A-Za-z][A-Za-z0-9]*)[\"']?\s*(?:#.*)?$"
+    r"^kind:\s*[\"']?(?P<kind>[A-Za-z][A-Za-z0-9]*)[\"']?\s*(?:#.*)?$"
+)
+# yaadgaar 1257 follow-up. The loose, indent-tolerant Deployment match, kept ONLY to
+# refuse a file whose sole `kind: Deployment` is indented and has no column-0 `kind:`
+# at all (see `unattributed_deployments`). It never counts a declarer.
+INDENTED_DEPLOYMENT_LINE = re.compile(
+    r"^\s+kind:\s*[\"']?Deployment[\"']?\s*(?:#.*)?$"
 )
 TEMPLATE_ACTION = re.compile(r"\{\{-?\s*(?P<word>[a-z]+)\b(?P<arg>[^}]*?)-?\}\}")
 VALUES_REFERENCE = re.compile(r"^\.Values\.(?P<path>[A-Za-z0-9_.]+)$")
@@ -1517,15 +1530,49 @@ def declared_kinds(templates: Path) -> dict:
         if not path.is_file() or path.suffix not in (".yaml", ".yml"):
             continue
         for line in read(path).splitlines():
-            body = line.strip()
-            if body.startswith("#"):
+            if line.lstrip().startswith("#"):
                 continue
-            kind = KIND_LINE.match(body)
+            kind = KIND_LINE.match(line.rstrip())
             if kind is not None:
                 found = by_kind.setdefault(kind.group("kind"), [])
                 if path not in found:
                     found.append(path)
     return by_kind
+
+
+def unattributed_deployments(templates: Path) -> list:
+    """Template files with a YAML DOCUMENT holding an INDENTED `kind: Deployment`
+    and NO column-0 `kind:` of its own.
+
+    Counting declarers is column-0 only (yaadgaar 1257), so such a document would drop
+    to "renders no Deployment" and be skipped in silence, which loses the coverage
+    the old loose match gave. The gate cannot say which object the indented line
+    belongs to, so `judge_chart` refuses. The rule is per document (`---` at column
+    0), not per file: an earlier document's `kind:` must not excuse a later one. A
+    document whose indented line sits under its OWN column-0 `kind:` (an HPA's
+    scaleTargetRef) is not listed.
+    """
+    found: list = []
+    if not templates.is_dir():
+        return found
+    for path in sorted(templates.rglob("*")):
+        if not path.is_file() or path.suffix not in (".yaml", ".yml"):
+            continue
+        documents: list = [[]]
+        for line in read(path).splitlines():
+            if line.lstrip().startswith("#"):
+                continue
+            if line.startswith("---"):
+                documents.append([])
+                continue
+            documents[-1].append(line.rstrip())
+        for lines in documents:
+            if any(KIND_LINE.match(line) for line in lines):
+                continue
+            if any(INDENTED_DEPLOYMENT_LINE.match(line) for line in lines):
+                found.append(path)
+                break
+    return found
 
 
 def block_of(template: Template, opener: KeyOccurrence):
@@ -1975,6 +2022,22 @@ def judge_chart(chart: Path, root: Path, part: Part) -> Verdict:
 
     kinds = declared_kinds(chart / "templates")
     declarers = kinds.get("Deployment", [])
+    unattributed = unattributed_deployments(chart / "templates")
+    if unattributed:
+        verdict.judged = True
+        verdict.findings.append(
+            Finding(
+                relative,
+                "deployment",
+                f"{', '.join(sorted(path.name for path in unattributed))} declares "
+                f"`kind: Deployment` at an indent this gate cannot attribute: the "
+                f"file has no top-level `kind:` line. Only a top-level `kind:` counts "
+                f"as an object's kind, so this chart is refused rather than skipped "
+                f"as a chart with no Deployment.",
+            )
+        )
+        verdict.assertions += 1
+        return verdict
     if not declarers:
         verdict.note = "renders no Deployment"
         return verdict
