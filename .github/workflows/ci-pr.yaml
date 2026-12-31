@@ -39,7 +39,7 @@ permissions:
   # CHECKS: READ IS LEDGER 685'S PRICE, AND IT IS PAID BY EVERY JOB IN THIS FILE.
   # Said here rather than left to be discovered: this block is the workflow's,
   # so the permission reaches `precommit`, `test`, `proto` and the rest in all
-  # all 49 repositories that call this file, not only the `passed` job that
+  # 49 repositories that call this file, not only the `passed` job that
   # reads it. That is a real widening and it was accepted deliberately.
   #
   # WHAT IT BUYS. On a text-only pull request edit most jobs skip and the body
