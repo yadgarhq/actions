@@ -269,8 +269,13 @@ GUARD_OFF = "off"
 GUARD_ABSENT = "absent"
 GUARD_UNMODELLED = "unmodelled"
 
-TRUE_WORDS = frozenset({"true", "yes", "on"})
-FALSE_WORDS = frozenset({"false", "no", "off", "null", "~", "0", '""', "''"})
+# `as_boolean` (yaadgaar 614): the YAML 1.1 bool words in their exact three spellings,
+# as Helm reads them, and nothing else. `y` and `n` are left out on purpose: the gate
+# only ever tightened (ADR-1898), and it refused them before this set existed.
+YAML_BOOLEAN_TRUE = frozenset({"true", "True", "TRUE", "yes", "Yes", "YES", "on", "On", "ON"})
+YAML_BOOLEAN_FALSE = frozenset(
+    {"false", "False", "FALSE", "no", "No", "NO", "off", "Off", "OFF"}
+)
 # A guard's truth (yaadgaar 611): YAML 1.1 words in their exact spellings only, the
 # integer zero in each base, and the float form, as the resolver Helm uses reads
 # them. `is_truthy` is the only reader.
@@ -917,13 +922,19 @@ def as_integer(raw):
 
 
 def as_boolean(raw):
-    """`raw` as a bool, or None when it is neither a YAML true nor a YAML false."""
+    """`raw` as a bool, or None when it is not a bool Helm reads (yaadgaar 614).
+
+    CASE-EXACT, as Helm's YAML reader is: `oFF`, `fAlse` and `nO` are strings. The
+    integer 0, the empty scalar, `null` and `~` are not bools either, so none of them
+    reads as false. None is the answer for every shape this cannot classify, and
+    every caller must REFUSE on None, not skip it (ADR-1898).
+    """
     if raw is None:
         return None
-    text = raw.strip().lower()
-    if text in TRUE_WORDS:
+    text = raw.strip(YAML_BLANKS)
+    if text in YAML_BOOLEAN_TRUE:
         return True
-    if text in FALSE_WORDS:
+    if text in YAML_BOOLEAN_FALSE:
         return False
     return None
 
