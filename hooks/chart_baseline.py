@@ -710,6 +710,9 @@ def scan_values(text: str) -> Values:
     # only in `opened` is YAML null.
     opened: set = set()
     parents: set = set()
+    # The indent of the key line above when it holds a plain or quoted scalar, else
+    # None. Comments and blank lines do not move it (yaadgaar 670).
+    scalar_indent = None
 
     for char in HELM_REFUSED_CONTROLS:
         if char in text:
@@ -718,7 +721,7 @@ def scan_values(text: str) -> Values:
             )
     # `splitlines()` is RIGHT here: it breaks on U+0085, U+2028 and U+2029, and so
     # does Helm (measured). The controls it also breaks on are refused above.
-    for line in text.splitlines():
+    for number, line in enumerate(text.splitlines(), 1):
         if not line.strip(YAML_BLANKS):
             continue
         body = line.lstrip(" ")
@@ -747,6 +750,25 @@ def scan_values(text: str) -> Values:
             suppress_from = None
         block_from = None
         seen_content = True
+
+        # A LINE DEEPER THAN THE SCALAR KEY ABOVE IT (yaadgaar 670). Measured on helm
+        # v4.3.3 (v4.3.0 and v3.18.4 per the task): `a: 1` + `  x: 0` is "mapping
+        # values are not allowed", `a: "1"` + `  x: 0` is "did not find expected
+        # key", and a comment or a blank line between them changes nothing. A deeper
+        # `- x` is no error without the comment (a is the string "1 - x"), and the
+        # line scan would read a as `1`. Refused, never read: ADR-1898.
+        previous, scalar_indent = scalar_indent, None
+        if (
+            previous is not None
+            and indent > previous
+            and (body.startswith("-") or KEY_LINE.match(line))
+        ):
+            return Values(
+                {},
+                False,
+                f"a line indented deeper than the scalar key above it, which Helm "
+                f"reads as more of that scalar or refuses (line {number}): {line!r}",
+            )
 
         if body.startswith("-"):
             # A sequence item. Its parent is a sequence rather than a scalar, and
@@ -800,6 +822,16 @@ def scan_values(text: str) -> Values:
             stack.append((indent, key))
             opened.add(path)
             continue
+        if value[0] == "?" and (len(value) == 1 or value[1] in YAML_BLANKS):
+            # A `?` INDICATOR STARTING A PLAIN SCALAR (yaadgaar 676). Helm refuses
+            # `a: ? x`, `a: ?` and `a: ?<TAB>x`: "mapping keys are not allowed in this
+            # context". `?x`, `??` and `?#` are text. Refused, never read as on.
+            return Values(
+                {},
+                False,
+                f"a plain scalar that starts with a `?` indicator, which Helm refuses "
+                f"(line {number}): {line!r}",
+            )
         if value[0] == '"':
             end = end_of_quoted_scalar(value, 0)
             if end == -1:
@@ -857,9 +889,11 @@ def scan_values(text: str) -> Values:
             # (`a: "x: 0"` is a string). Not suppressed: Helm refuses the file anyway.
             scalars[path] = NOT_MODELLED
             parents.update(ancestors(path))
+            scalar_indent = indent
             continue
         scalars[path] = value
         parents.update(ancestors(path))
+        scalar_indent = indent
 
     # A PATH `scalars` ALREADY HOLDS BELONGS TO NEITHER SET. A block sequence is
     # written `clients:` and then `- gateway`, so `clients` is opened like a mapping

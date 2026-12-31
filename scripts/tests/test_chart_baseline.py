@@ -3008,3 +3008,123 @@ def test_a_colon_helm_reads_as_text_keeps_the_scalar():
         if state != (True, raw, gate.GUARD_ON):
             wrong.append((value, state))
     assert not wrong, wrong
+
+
+# TWO SHAPES HELM REFUSES, WHICH THE SCAN USED TO READ (yaadgaar 670, 676). Measured
+# 2026-12-31 on helm v4.3.3 (the tasks measured v4.3.0 and v3.18.4 the same). The scan
+# must REFUSE the file and name the line; it must never pick a reading and go on
+# (ADR-1898).
+#
+# 670: a content line indented deeper than the plain or quoted scalar key above it.
+# `a: 1` + `  x: 0` is "mapping values are not allowed", `a: "1"` + `  x: 0` is "did not
+# find expected key", and a comment or a blank line between them changes nothing. Read
+# before, `x` became a top-level key and `a` stayed `1`.
+DEEPER_THAN_A_SCALAR_KEY = {
+    "plain": "a: 1" + NL + "  x: 0" + NL,
+    "plain, one space deeper": "a: 1" + NL + " x: 0" + NL,
+    "plain, empty value of the deeper key": "a: 1" + NL + "  x:" + NL,
+    "plain, a comment between": "a: 1" + NL + "  # c" + NL + "  x: 0" + NL,
+    "plain, a blank line between": "a: 1" + NL + NL + "  x: 0" + NL,
+    "plain, another key after": "a: 1" + NL + "  x: 0" + NL + "b: 2" + NL,
+    "nested": "p:" + NL + "  a: 1" + NL + "    x: 0" + NL,
+    "double quoted": 'a: "1"' + NL + "  x: 0" + NL,
+    "single quoted": "a: '1'" + NL + "  x: 0" + NL,
+    "a sequence item": "a: 0" + NL + "  # c" + NL + "  - x" + NL,
+    "a sequence item, adjacent": "a: 0" + NL + "  - x" + NL,
+}
+
+# Helm reads each of these without error, and the scan reads them as before.
+NOT_DEEPER_THAN_A_SCALAR_KEY = {
+    "a sibling": "a: 1" + NL + "b: 2" + NL,
+    "nesting under an empty value": "a:" + NL + "  x: 0" + NL,
+    "a dedent": "p:" + NL + "  a: 1" + NL + "b: 2" + NL,
+    "a comment only, deeper": "a: 1" + NL + "  # c: d" + NL + "b: 2" + NL,
+    "a block scalar body": "a: |" + NL + "  x: 0" + NL + "b: 2" + NL,
+    "a sibling after a quoted key": 'a: "1"' + NL + "b: 2" + NL,
+}
+
+# 676: a plain scalar that starts with `?` and a blank or the end of the line. Helm
+# refuses it as "mapping keys are not allowed"; `?x`, `??` and `?#` are text.
+QUESTION_INDICATOR_VALUES = ["? x", "?", "?" + TAB + "x", "? x # c", "? x: y", "? # c", "?" + TAB]
+QUESTION_TEXT_VALUES = {
+    "?x": "?x",
+    "??": "??",
+    "?# c": "?# c",
+    "x ? y": "x ? y",
+    "x?": "x?",
+    '"? x"': '"? x"',
+    "'? x'": "'? x'",
+    "1 # ? x": "1",
+}
+
+
+def test_a_line_deeper_than_a_scalar_key_is_refused_and_named():
+    """RED before yaadgaar 670: `a: 1` + `  x: 0` was read as a=1 plus a top-level x."""
+    gate = gate_module()
+    wrong = []
+    for name, text in DEEPER_THAN_A_SCALAR_KEY.items():
+        values = gate.scan_values(text)
+        deeper = [row for row in text.splitlines() if row.strip().startswith(("x", "- x")) and row != row.lstrip()][0]
+        if values.modelled or repr(deeper) not in values.reason:
+            wrong.append((name, values.modelled, values.reason))
+    assert not wrong, wrong
+
+
+def test_a_refused_line_deeper_than_a_scalar_key_names_its_line_number():
+    gate = gate_module()
+    reason = gate.scan_values("a: 1" + NL + "b: 2" + NL + "  x: 0" + NL).reason
+    assert "line 3" in reason and "'  x: 0'" in reason, reason
+
+
+def test_a_line_that_is_not_deeper_than_a_scalar_key_is_still_read():
+    gate = gate_module()
+    wrong = []
+    for name, text in NOT_DEEPER_THAN_A_SCALAR_KEY.items():
+        values = gate.scan_values(text)
+        if not values.modelled:
+            wrong.append((name, values.reason))
+    assert not wrong, wrong
+    assert gate.scan_values("a: 1" + NL + "b: 2" + NL).raw("b") == "2"
+    assert gate.scan_values("p:" + NL + "  a: 1" + NL + "b: 2" + NL).raw("p.a") == "1"
+
+
+def test_a_plain_scalar_that_starts_with_a_question_mark_indicator_is_refused_and_named():
+    """RED before yaadgaar 676: `a: ? x` was read as the string "? x", which is on."""
+    gate = gate_module()
+    wrong = []
+    for value in QUESTION_INDICATOR_VALUES:
+        line = "a: " + value
+        values = gate.scan_values("b: 1" + NL + line + NL)
+        if values.modelled or repr(line) not in values.reason or "line 2" not in values.reason:
+            wrong.append((value, values.modelled, values.reason))
+    nested = gate.scan_values("p:" + NL + "  a: ? x" + NL)
+    if nested.modelled or "line 2" not in nested.reason:
+        wrong.append(("nested", nested.modelled, nested.reason))
+    assert not wrong, wrong
+
+
+def test_a_question_mark_that_is_text_is_still_read():
+    gate = gate_module()
+    wrong = []
+    for value, raw in QUESTION_TEXT_VALUES.items():
+        values = gate.scan_values("a: " + value + NL)
+        state = (values.modelled, values.raw("a"), values.truth("a"))
+        if state != (True, raw, gate.GUARD_ON):
+            wrong.append((value, state))
+    assert not wrong, wrong
+
+
+def test_the_gate_refuses_a_chart_whose_values_hold_either_shape(tmp_path):
+    """The hook must turn the refusal into a finding and a non-zero exit, and not
+    skip the chart: `values.modelled` is asserted, never read as a skip."""
+    for index, (name, text) in enumerate(
+        (("deeper", "a: 1" + NL + "  x: 0" + NL), ("question", "a: ? x" + NL))
+    ):
+        root = tmp_path / f"c{index}"
+        root.mkdir()
+        write_chart(root, values_yaml=VALUES + text)
+        result = run(root)
+        assert result.returncode == 1, (name, result.stdout)
+        findings = findings_of(result)
+        assert "cannot be read by this gate" in findings, (name, result.stdout)
+        assert repr(text.splitlines()[-1]) in findings, (name, result.stdout)
