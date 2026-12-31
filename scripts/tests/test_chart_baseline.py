@@ -560,6 +560,46 @@ def test_as_boolean_reads_only_exact_yaml_spellings():
     assert gate.as_boolean(None) is None
 
 
+def test_as_boolean_and_is_truthy_disagree_on_yaml_n_on_purpose():
+    """yaadgaar 1469: the two bool readers answer `n` and `N` differently, by ruling.
+
+    `as_boolean` refuses them (None), fail-closed under ADR-1898, so a refusing
+    caller never accepts a spelling Helm may read as a string. `is_truthy` reads
+    them as false. Unifying the sets is a behaviour change: edit this test in
+    the same reviewed PR, never as a side effect."""
+    gate = gate_module()
+    for spelling in ("n", "N"):
+        assert gate.as_boolean(spelling) is None, spelling
+        assert gate.is_truthy(spelling) is False, spelling
+        assert spelling in gate.YAML_FALSE_WORDS, spelling
+        assert spelling not in gate.YAML_BOOLEAN_FALSE, spelling
+    for spelling in ("y", "Y"):
+        assert gate.as_boolean(spelling) is None, spelling
+        assert spelling not in gate.YAML_BOOLEAN_TRUE, spelling
+    assert gate.YAML_BOOLEAN_FALSE < gate.YAML_FALSE_WORDS
+    assert gate.YAML_FALSE_WORDS - gate.YAML_BOOLEAN_FALSE == {"n", "N"}
+
+
+def test_each_bool_set_comment_names_the_other_set():
+    """yaadgaar 1469: a reader of one set is told the other exists and why they differ."""
+    lines = GATE.read_text().splitlines()
+
+    def comment_above(name):
+        start = next(i for i, line in enumerate(lines) if line.startswith(f"{name} = "))
+        block = []
+        for line in reversed(lines[:start]):
+            if not line.startswith("#"):
+                break
+            block.append(line)
+        return " ".join(reversed(block))
+
+    for name, other in (("YAML_BOOLEAN_TRUE", "YAML_FALSE_WORDS"), ("YAML_FALSE_WORDS", "YAML_BOOLEAN_FALSE")):
+        text = comment_above(name)
+        assert other in text, (name, text)
+        assert "ADR-1898" in text, (name, text)
+        assert "`n`" in text, (name, text)
+
+
 # --------------------------------------------------------- the topology spread
 
 
