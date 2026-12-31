@@ -841,6 +841,46 @@ def test_two_templates_declaring_a_deployment_are_refused(tmp_path):
     assert "canary.yaml, deployment.yaml" in result.stdout
 
 
+# yaadgaar 1257. `declared_kinds` read an INDENTED `kind: Deployment` as a declaration,
+# so an autoscaling/v2 HPA whose block-style `scaleTargetRef:` names the Deployment it
+# scales read as a second Deployment, and the gate refused with "2 templates declare".
+# Every module chart ships an HPA (ADR-0483). Only a TOP-LEVEL `kind:` is the object's
+# kind. The pair below keeps the refusal for two real Deployments.
+
+HPA = """\
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: chart
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: chart
+  minReplicas: 1
+  maxReplicas: 3
+"""
+
+
+def test_an_hpa_scale_target_naming_a_deployment_is_not_a_second_deployment(tmp_path):
+    write_chart(tmp_path, templates__hpa_yaml=HPA)
+    result = run(tmp_path)
+    assert result.returncode == 0, result.stdout
+    assert "templates declare `kind: Deployment`" not in result.stdout
+    assert "1 charts, 1 judged" in result.stdout
+
+
+def test_an_hpa_beside_two_real_deployments_still_counts_two(tmp_path):
+    write_chart(
+        tmp_path, templates__hpa_yaml=HPA, templates__canary_yaml=DEPLOYMENT
+    )
+    result = run(tmp_path)
+    assert result.returncode == 1, result.stdout
+    assert "2 templates declare `kind: Deployment`" in result.stdout
+    assert "canary.yaml, deployment.yaml" in result.stdout
+    assert "hpa.yaml" not in result.stdout
+
+
 # ------------------------------------------- ledger 897: the false refusals
 #
 # EVERY CASE BELOW IS A PAIR ON THE SAME TREE — the legitimate shape PASSES and a

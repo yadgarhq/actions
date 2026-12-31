@@ -301,8 +301,15 @@ KEY_LINE = re.compile(r"^(?P<indent>[ ]*)(?P<key>[A-Za-z0-9_.\-]+):(?P<rest>.*)$
 # gate never judges, silently, since the assertions floor cannot see one chart in
 # a many-chart tree going dark while the rest still pass. Tolerating leading
 # space, an optional quote and a trailing comment closes all three.
+#
+# yaadgaar 1257 — THE LINE MUST START AT COLUMN 0. The object's kind is the document's
+# top-level key. An indented `kind:` is a nested field: an HPA's block-style
+# `scaleTargetRef:` holds `    kind: Deployment`, and reading it as a declaration
+# counted the HPA as a second Deployment and refused the chart. Anchoring on column 0
+# drops that false refusal and nothing else: two real top-level Deployments are still
+# two. `declared_kinds` therefore matches the raw line, not the stripped one.
 KIND_LINE = re.compile(
-    r"^\s*kind:\s*[\"']?(?P<kind>[A-Za-z][A-Za-z0-9]*)[\"']?\s*(?:#.*)?$"
+    r"^kind:\s*[\"']?(?P<kind>[A-Za-z][A-Za-z0-9]*)[\"']?\s*(?:#.*)?$"
 )
 TEMPLATE_ACTION = re.compile(r"\{\{-?\s*(?P<word>[a-z]+)\b(?P<arg>[^}]*?)-?\}\}")
 VALUES_REFERENCE = re.compile(r"^\.Values\.(?P<path>[A-Za-z0-9_.]+)$")
@@ -1517,10 +1524,9 @@ def declared_kinds(templates: Path) -> dict:
         if not path.is_file() or path.suffix not in (".yaml", ".yml"):
             continue
         for line in read(path).splitlines():
-            body = line.strip()
-            if body.startswith("#"):
+            if line.lstrip().startswith("#"):
                 continue
-            kind = KIND_LINE.match(body)
+            kind = KIND_LINE.match(line.rstrip())
             if kind is not None:
                 found = by_kind.setdefault(kind.group("kind"), [])
                 if path not in found:
