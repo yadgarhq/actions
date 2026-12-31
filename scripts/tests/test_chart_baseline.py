@@ -3398,3 +3398,120 @@ def test_the_gate_refuses_a_chart_whose_values_hold_a_dash_key_or_a_dash_after_a
         assert result.returncode == 1, (name, result.stdout)
         findings = findings_of(result)
         assert "cannot be read by this gate" in findings and repr(row) in findings, (name, result.stdout)
+
+
+# ---------------------------------------------- THE TEMPLATE'S CONTROLS AND SPACES
+#
+# yaadgaar 623. MEASURED 2026-12-31 on helm v4.3.3 (`helm template` over a scratch chart,
+# the probe text run through `include` + `fromYaml`, so the YAML half is the one a
+# manifest gets). The 25 characters are every `isspace()` character but the four ASCII
+# ones: the six controls, U+0085, U+2028, U+2029, and the 16 Unicode spaces.
+#
+# - In a RENDERED line, the six controls fail the render ("control characters are not
+#   allowed"). U+0085, U+2028 and U+2029 END THE LINE for the YAML parser, so `k: 1<C>j: 2`
+#   is two keys. A Unicode space stays in the scalar (`k: 1<NBSP>` is the string), is an
+#   error in the middle of a plain scalar's mapping, and in front of a key makes a
+#   different key (`<NBSP>k`).
+# - In an UNRENDERED line (a `{{/* */}}` comment, a branch not taken) all 25 are inert:
+#   Go's template does not break a line on any of them.
+# - Inside an ACTION, outside a comment and a literal, all 25 are a parse error:
+#   `{{- if<C>true }}`, `{{<C>if }}`, `{{-<C>if }}` and `{{ if true<C>}}` never render.
+# - A quoted literal inside an action (`required "a<NBSP>b" ...`) is legal Go, and the
+#   comment `{{/* a<NBSP>b */}}` is legal Go.
+#
+# THE GATE SPLIT A TEMPLATE WITH `splitlines()`, which breaks on nine of the 25. Go's
+# template does not, so a comment holding `<C>terminationGracePeriodSeconds: 35` was
+# read as a key on a line of its own: a field Helm never renders satisfied the gate.
+# `scan_template` now refuses the file holding any of the nine (the controls and the
+# three YAML line breaks), and a Unicode space inside an action that is not a comment
+# or a literal. No chart in the estate carries any of the 25 in a template (measured
+# over every `chart/templates` file under ~/git/yadgarhq on 2026-12-31).
+
+TEMPLATE_BREAKS = HELM_REFUSED_CONTROLS + YAML_EXTRA_BREAKS
+
+GRACE_BLOCK = """\
+      {{- with .Values.terminationGracePeriodSeconds }}
+      # 35 = 5 + 25 + 5, and every term is somebody else's number.
+      terminationGracePeriodSeconds: {{ . }}
+      {{- end }}
+"""
+
+
+def test_a_template_line_break_in_a_comment_cannot_supply_a_field(tmp_path):
+    """RED on origin/main: `splitlines()` read the text after the character as a key
+    of its own, so a comment Helm never renders gave the pod a grace period."""
+    for index, c in enumerate(TEMPLATE_BREAKS):
+        root = tmp_path / f"c{index}"
+        root.mkdir()
+        phantom = f"      {{{{/* a{c}terminationGracePeriodSeconds: 35 # */}}}}\n"
+        write_chart(root, templates__deployment_yaml=swap(DEPLOYMENT, GRACE_BLOCK, phantom))
+        result = run(root)
+        assert result.returncode == 1, (repr(c), result.stdout)
+        assert f"U+{ord(c):04X}" in findings_of(result), (repr(c), result.stdout)
+
+
+def test_a_template_line_break_in_a_rendered_line_refuses_the_chart(tmp_path):
+    for index, c in enumerate(TEMPLATE_BREAKS):
+        root = tmp_path / f"r{index}"
+        root.mkdir()
+        text = swap(
+            DEPLOYMENT,
+            "automountServiceAccountToken: false",
+            f"automountServiceAccountToken: false{c}",
+        )
+        write_chart(root, templates__deployment_yaml=text)
+        result = run(root)
+        assert result.returncode == 1, (repr(c), result.stdout)
+        assert f"U+{ord(c):04X}" in findings_of(result), (repr(c), result.stdout)
+
+
+def test_a_unicode_space_inside_an_action_refuses_the_chart(tmp_path):
+    """RED on origin/main: `\\s` in the action pattern accepted all 16, and Helm
+    refuses to parse every one."""
+    opener = "{{- with .Values.terminationGracePeriodSeconds }}"
+    shapes = (
+        ("after the word", lambda c: opener.replace("with ", f"with{c}")),
+        ("after the braces", lambda c: opener.replace("{{- ", "{{-" + c)),
+        ("before the close", lambda c: opener.replace(" }}", f"{c}}}}}")),
+    )
+    for index, c in enumerate(UNICODE_SPACES):
+        for name, build in shapes:
+            root = tmp_path / f"s{index}-{name.split()[0]}-{name.split()[-1]}"
+            root.mkdir()
+            write_chart(root, templates__deployment_yaml=swap(DEPLOYMENT, opener, build(c)))
+            result = run(root)
+            assert result.returncode == 1, (repr(c), name, result.stdout)
+            assert f"U+{ord(c):04X}" in findings_of(result), (repr(c), name, result.stdout)
+
+
+def test_a_unicode_space_in_a_comment_or_a_literal_is_not_refused(tmp_path):
+    """The green beside the red above: Helm renders each of these, so refusing them
+    would redden honest charts."""
+    for index, c in enumerate(UNICODE_SPACES):
+        root = tmp_path / f"g{index}"
+        root.mkdir()
+        text = swap(
+            DEPLOYMENT,
+            "      serviceAccountName: {{ .Chart.Name }}\n",
+            f"      {{{{/* a{c}b */}}}}\n"
+            f"      {{{{- /* a{c}b */ -}}}}\n"
+            f"      # a{c}b\n"
+            f'      serviceAccountName: {{{{ required "a{c}b" .Chart.Name }}}}\n',
+        )
+        write_chart(root, templates__deployment_yaml=text)
+        result = run(root)
+        assert result.returncode == 0, (repr(c), result.stdout)
+
+
+def test_a_refused_values_file_gives_its_reason_in_the_guard_message(tmp_path):
+    """Cosmetic, yaadgaar 623: the guard message said values.yaml "sets" a path to a
+    construct the gate does not model, which is false when the whole file is refused."""
+    root = tmp_path / "v"
+    root.mkdir()
+    write_chart(root, values_yaml=swap(VALUES, "replicaCount: 2", "replicaCount: 2\x0b"))
+    result = run(root)
+    assert result.returncode == 1, result.stdout
+    guard = [line for line in findings_of(result).splitlines() if "renders `" in line]
+    assert guard, result.stdout
+    for line in guard:
+        assert "U+000B" in line and "to a construct this gate does not model" not in line, line
