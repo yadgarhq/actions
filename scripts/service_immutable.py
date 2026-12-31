@@ -261,7 +261,8 @@ SOURCE = re.compile(r"^#\s*Source:\s*(\S+)\s*$")
 # and is not weak against someone who has simply copied the house convention.
 MINIMUM_DOCUMENTS = 1
 
-# PART TWO IS DERIVED FROM HISTORY TOO, the same trick `versions_pinned.py` uses:
+# PART TWO IS DERIVED FROM HISTORY TOO, the same trick the
+# retired argocd version-pin check used (deleted under ADR-0848):
 # history answers the question the working tree cannot. The floor for THIS
 # repository is the number of Services the chart rendered at the BASE. A chart
 # that rendered one Service and now renders none has had a template renamed, a
@@ -325,7 +326,8 @@ def base_ref() -> tuple[str | None, str | None]:
     """The revision to compare against, or the reason there is none.
 
     REFUSES RATHER THAN SKIPS when it cannot find one, and names `fetch-depth: 0`
-    in the refusal the way `versions_pinned.py` does. A gate whose base ref is
+    in the refusal, as the retired argocd version-pin check did
+    (deleted under ADR-0848). A gate whose base ref is
     missing has nothing to compare and must not report that as agreement.
 
     `SERVICE_IMMUTABLE_BASE` is checked first so the suite -- and anybody proving
