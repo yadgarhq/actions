@@ -1,8 +1,8 @@
 source-repository: yadgarhq/docs
 source-path: plans/adr-0705-knob-classification.md
-source-commit: 92c2ed89f4fd96d48815d0079f4fc3261dcaf95a
-source-sha256: a6c743c326c788ed9d5c3f0d3be2a15be0dc44b3f22d68ab15beb61cd75bc36b
-source-lines: 120-2044
+source-commit: 640b98d228bfe1f3ecf20f9aa35cbf798bc2d86d
+source-sha256: 1f71a7945a109cb4fe345400763463994533f9d29e178dc4995846d131c0074c
+source-lines: 120-2046
 
 ## Per-chart tables
 
@@ -827,6 +827,8 @@ source-lines: 120-2044
 | `tls.clientCaSecretKey`                  | R-a        | client CA key name (deployment.yaml:859)                                                                                                                                                                                                                                                  | required (no default)                                                                        |
 | `networkPolicy.scrapeFrom.namespace`     | R-a        | scrape namespace (networkpolicy.yaml:121, networkpolicy.yaml:139)                                                                                                                                                                                                                         | required (no default)                                                                        |
 | `server.limits.maxConnectionAgeSeconds`  | OK         | runtime tuning (deployment.yaml:266 (via parent object))                                                                                                                                                                                                                                  | default `1800` + schema `required` (default still satisfies it)                              |
+| `secretScan.deadlineMs`                  | OK         | the scan's time budget in whole milliseconds; a scan that passes it refuses the write (`SECRET_SCAN_INCOMPLETE`), it never stores unscanned text, so a wrong value weakens nothing; DEFAULT-OK under ADR-1143 by ADR-1904 (deployment.yaml:218)                                           | default `1000` + schema `required`, range 1 to 59000 (default still satisfies it)            |
+| `sealKey.secretName`                     | R-a        | names the upstream Secret that holds the seal key; a wrong-but-valid name seals with another key, and no default can stand in for deployment-specific secret material; required with no default by ADR-1904, as the queue plan's class (deployment.yaml:243)                              | no default; optional until the chart makes it required at ADR-1851 step 3 (yaadgaar #1266)   |
 
 ### heat
 

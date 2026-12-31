@@ -2,8 +2,8 @@
   "source": {
     "repository": "yadgarhq/docs",
     "path": "plans/adr-0705-knob-classification.md",
-    "commit": "92c2ed89f4fd96d48815d0079f4fc3261dcaf95a",
-    "sha256": "a6c743c326c788ed9d5c3f0d3be2a15be0dc44b3f22d68ab15beb61cd75bc36b"
+    "commit": "640b98d228bfe1f3ecf20f9aa35cbf798bc2d86d",
+    "sha256": "1f71a7945a109cb4fe345400763463994533f9d29e178dc4995846d131c0074c"
   },
   "charts": {
     "adr": {
@@ -1042,6 +1042,7 @@
         "queue.host",
         "queue.tls.caSecret",
         "queue.tls.enabled",
+        "sealKey.secretName",
         "tag.host",
         "tag.tls.caSecret",
         "tag.tls.enabled",
@@ -1087,6 +1088,7 @@
         "resources.requests.memory",
         "rollingUpdate.maxSurge",
         "rollingUpdate.maxUnavailable",
+        "secretScan.deadlineMs",
         "server.limits.keepaliveIntervalSeconds",
         "server.limits.keepaliveTimeoutSeconds",
         "server.limits.maxConcurrentStreams",
