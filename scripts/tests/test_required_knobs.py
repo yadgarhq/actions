@@ -58,27 +58,27 @@ def test_the_shipped_list_is_generated_from_the_vendored_plan_rows():
 
 
 def test_every_plan_row_is_accounted_for():
-    # 1791 rows in twenty-seven per-chart tables (tag P7 added `tag`, `tag-db`
+    # 1932 rows in twenty-nine per-chart tables (tag P7 added `tag`, `tag-db`
     # and the gateway `tag.*` rows, then the 13 cache and Valkey rows of `tag`; memory P7 added the 62 rows
     # of `memory-db`, and memory M24 two more; background P3 and P12 added three `retention.*`
     # rows and the seven-row `heat` table; audit P5 added the 54-row `audit` and 69-row
     # `audit-db` tables, gateway `sourceAddress.trustedProxyCidrs` and two iam
     # `authEvents.*` rows; agent-prompt, block P6 added the `agent-prompt`, `agent-prompt-db`,
-    # `block` and `block-db` tables and 21 gateway rows, 9 more `chart` rows; yaadgaar 1324 added 14 gateway, 2 `memory-db` and 8 `chart` rows; yaadgaar 1273 added 53 `heat` rows and yaadgaar 1325 removed the gateway `projectValidation.mode` row; yaadgaar 1273 and 1048 step 7 added the 68-row `heat-db` table and three `chart` rows; recall P6 added the 70-row `recall`, 56-row `rank` and 56-row `embed` tables and nine gateway `recall.*` rows; adr S3 (yaadgaar 1408) added the 70-row `adr-db` table; yaadgaar 1431 added the 47-row `adr` table; yaadgaar 1432 added the two `memory-db` `retention.*` rows; yaadgaar 1436 added seven gateway `adr.*` rows and yaadgaar 1434 the eight-row `memory` table; yaadgaar 1149 grew the `memory` table by 70 rows). A row the parser cannot read
+    # `block` and `block-db` tables and 21 gateway rows, 9 more `chart` rows; yaadgaar 1324 added 14 gateway, 2 `memory-db` and 8 `chart` rows; yaadgaar 1273 added 53 `heat` rows and yaadgaar 1325 removed the gateway `projectValidation.mode` row; yaadgaar 1273 and 1048 step 7 added the 68-row `heat-db` table and three `chart` rows; recall P6 added the 70-row `recall`, 56-row `rank` and 56-row `embed` tables and nine gateway `recall.*` rows; adr S3 (yaadgaar 1408) added the 70-row `adr-db` table; yaadgaar 1431 added the 47-row `adr` table; yaadgaar 1432 added the two `memory-db` `retention.*` rows; yaadgaar 1436 added seven gateway `adr.*` rows and yaadgaar 1434 the eight-row `memory` table; yaadgaar 1149 grew the `memory` table by 70 rows; wiki P7 (yaadgaar 779) added the 65-row `wiki-db` and 72-row `wiki` tables and four gateway `wiki.*` rows). A row the parser cannot read
     # is an error, never a dropped row.
     rows = required_knobs.rows(FIXTURE.read_text(encoding="utf-8"))
-    assert len(rows) == 1791
+    assert len(rows) == 1932
     by_section = {}
     for section, _, _ in rows:
         by_section[section] = by_section.get(section, 0) + 1
     assert by_section == {
-        "gateway": 144, "iam": 69, "iam-db": 63, "task": 46, "task-db": 65,
+        "gateway": 148, "iam": 69, "iam-db": 63, "task": 46, "task-db": 65,
         "project": 46, "project-db": 64, "tag": 60, "tag-db": 64, "memory-db": 68, "memory": 80,
         "heat": 60, "heat-db": 68, "audit": 54, "audit-db": 69,
-        "agent-prompt": 47, "agent-prompt-db": 68, "block": 47, "block-db": 70, "adr-db": 70, "adr": 47, "recall": 70, "rank": 56, "embed": 59, "platform": 163, "chart": 49, "seeder": 25,
+        "agent-prompt": 47, "agent-prompt-db": 68, "block": 47, "block-db": 70, "adr-db": 70, "adr": 47, "recall": 70, "rank": 56, "embed": 59, "wiki-db": 65, "wiki": 72, "platform": 163, "chart": 49, "seeder": 25,
     }
     required = sum(1 for _, _, klass in rows if klass.startswith("R-"))
-    assert required == 466  # 427 before ADR-1894 (memory-db and chart `projectValidation.mode` became OK), 425 after, +13 for the `adr` table, +2 for the `memory-db` `retention.*` rows, +3 for the gateway `adr.*` rows, +3 for the `memory` `embed.*` rows, +19 for the rest of the `memory` table (yaadgaar 1149); the three `embed` `model.*` rows are OK (yaadgaar 1426); +1 for `memory` `sealKey.secretName` (R-a, yaadgaar 1467, ADR-1904), and `secretScan.deadlineMs` is OK
+    assert required == 508  # 427 before ADR-1894 (memory-db and chart `projectValidation.mode` became OK), 425 after, +13 for the `adr` table, +2 for the `memory-db` `retention.*` rows, +3 for the gateway `adr.*` rows, +3 for the `memory` `embed.*` rows, +19 for the rest of the `memory` table (yaadgaar 1149); the three `embed` `model.*` rows are OK (yaadgaar 1426); +1 for `memory` `sealKey.secretName` (R-a, yaadgaar 1467, ADR-1904), and `secretScan.deadlineMs` is OK; +3 for the gateway `wiki.*` rows, +18 for the `wiki-db` table and +21 for the `wiki` table (yaadgaar 779)
 
 
 def test_the_parent_section_is_keyed_by_its_chart_name():
@@ -86,7 +86,7 @@ def test_the_parent_section_is_keyed_by_its_chart_name():
     charts = required_knobs.knobs(FIXTURE.read_text(encoding="utf-8"))
     assert set(charts) == {
         "gateway", "iam", "iam-db", "task", "task-db", "project", "project-db", "tag", "tag-db", "memory-db",
-        "heat", "heat-db", "audit", "audit-db", "agent-prompt", "agent-prompt-db", "block", "block-db", "adr-db", "adr", "recall", "rank", "embed", "platform", "yadgar", "seeder", "memory",
+        "heat", "heat-db", "audit", "audit-db", "agent-prompt", "agent-prompt-db", "block", "block-db", "adr-db", "adr", "recall", "rank", "embed", "platform", "yadgar", "seeder", "memory", "wiki", "wiki-db",
     }
     assert "global.hostname" in charts["yadgar"]["required"]
 
@@ -422,3 +422,32 @@ def test_the_memory_seal_key_and_secret_scan_leaves_are_classed():
     assert "secretScan.deadlineMs" not in memory["required"]
     assert "sealKey.secretName" in memory["required"]
     assert "sealKey.secretName" not in memory["default_ok"]
+
+
+def test_every_wiki_and_wiki_db_leaf_is_classified_as_the_chart_it_copies():
+    # yaadgaar 779 (wiki P7; ADR-1904, ADR-1804): `wiki` is the `memory` table with `wikiDb.*` for
+    # `memoryDb.*`, no `embed.*` or `embedding.*` rows, and the three W12 forget-loop knobs;
+    # `wiki-db` is the `memory-db` table without the removed `projectValidation.mode` and the W11
+    # `retention.*` keys the chart does not carry yet. The gateway's `wiki.*` leaves take the class
+    # of their `adr.*` siblings. An unlisted leaf of a listed chart counts as REQUIRED.
+    charts = required_knobs.knobs(FIXTURE.read_text(encoding="utf-8"))
+    wiki, memory = charts["wiki"], charts["memory"]
+    skip = lambda key: key.startswith(("embed.", "embedding."))
+    swap = lambda keys: sorted(k.replace("memoryDb", "wikiDb") for k in keys if not skip(k))
+    assert wiki["required"] == sorted(swap(memory["required"]) + ["graph.enqueue"])
+    assert wiki["default_ok"] == sorted(swap(memory["default_ok"]) + ["forgetLoop.batchSize", "forgetLoop.intervalSeconds"])
+    assert len(wiki["required"]) + len(wiki["default_ok"]) == 72
+    for key in ("sealKey.secretName", "queue.host", "queue.tls.enabled", "queue.tls.caSecret", "wikiDb.tls.enabled"):
+        assert key in wiki["required"], key
+    for key in ("secretScan.deadlineMs", "queue.port", "queue.requestTimeoutSeconds", "tag.requestTimeoutSeconds"):
+        assert key in wiki["default_ok"], key
+    wiki_db, memory_db = charts["wiki-db"], charts["memory-db"]
+    gone = {"projectValidation.mode", "retention.claimDays", "retention.tombstoneDays"}
+    assert wiki_db["required"] == sorted(k for k in memory_db["required"] if k not in gone)
+    assert wiki_db["default_ok"] == sorted(k for k in memory_db["default_ok"] if k not in gone)
+    assert "projectValidation.orgGrants" in wiki_db["required"]
+    assert len(wiki_db["required"]) + len(wiki_db["default_ok"]) == 65
+    gateway = charts["gateway"]
+    for key in ("host", "port", "requestTimeoutSeconds", "tls.enabled", "tls.caSecret", "tls.caSecretKey", "tls.domain"):
+        kind = "required" if f"adr.{key}" in gateway["required"] else "default_ok"
+        assert f"wiki.{key}" in gateway[kind], key
