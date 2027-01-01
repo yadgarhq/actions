@@ -28,9 +28,8 @@ WHAT THIS DOES, in `ci-release.yaml`'s `parent` job, before the `bump` step:
   * `test`: lint and template the parent (`pre_pin_parent.render_parent`),
     then run chart's WHOLE `scripts/tests` suite, isolated the same way
     (`pre_pin_parent.run_selection`, nothing deselected). At release time the
-    module version is published, so the `PUBLISHED_PIN_TESTS` (`helm package
-    -u` re-pulls every pin) test the pin being written, and the literal-count
-    tests test the render it makes. Any failure, or a run that proves
+    module version is published, so the pin being written is the one the tests
+    see, and the literal-count tests test the render it makes. Any failure, or a run that proves
     nothing, exits 1 and the `bump` step does not run.
 
 TWO CASES STEP ASIDE, each narrated, `rewritten=false`:

@@ -47,9 +47,7 @@ checkout's root, the command `yadgarhq/chart`'s own CI runs, with four changes:
     both sides, they run and block, because they also assert labels, RBAC,
     hooks and k1 agreement. Anything that cannot be compared -- a red
     baseline, no example, an unparsable or empty render -- runs them (fail
-    closed). `PUBLISHED_PIN_TESTS` render the
-    `packaged` fixture, whose `helm package -u` re-pulls every dependency from
-    GHCR and so tests the published pin, not the vendored candidate. Each id is
+    closed). Each id is
     matched EXACTLY (or with its `[params]`); a listed id the parent no longer
     collects, or a deselect that would also catch an unlisted test, refuses.
   * ATTRIBUTED AGAINST PARENT MAIN: only when the vendored run has failures,
@@ -330,7 +328,7 @@ def deselection(moved: bool | None, reason: str) -> tuple[dict[str, str], str]:
     """PURE: what to deselect for `identities_moved`'s verdict, and the line to print."""
     count = len(LITERAL_COUNT_TESTS)
     if moved is None:
-        return PUBLISHED_PIN_TESTS, (
+        return {}, (
             f"::warning::pre-pin-parent cannot compare the object identities ({reason}), "
             f"so the {count} literal-count tests run and can block."
         )
@@ -339,7 +337,7 @@ def deselection(moved: bool | None, reason: str) -> tuple[dict[str, str], str]:
             f"pre-pin-parent: the object identities moved, so the {count} literal-count "
             f"tests are deselected (yadgarhq/chart moves those literals after the pin):{reason}"
         )
-    return PUBLISHED_PIN_TESTS, (
+    return {}, (
         f"pre-pin-parent: the object identities did not move, so the {count} "
         f"literal-count tests run and can block."
     )
@@ -421,6 +419,8 @@ LITERAL_COUNT_TESTS: dict[str, str] = {
     PARENT_TEST_FILE + "::test_the_renewal_ladder_holds_across_the_whole_estate": "ladder: CERTIFICATES_AT_R5 and LADDER",
     PARENT_TEST_FILE + "::test_a_sixteenth_certificate_reddens_the_ladder_gate": "ladder red case: CERTIFICATES_AT_R5 + 1 in its message",
     PARENT_TEST_FILE + "::test_an_object_with_no_probe_reddens_the_agreement_gate": "len(certificates) == CERTIFICATES_AT_R5",
+    PARENT_TEST_FILE + "::test_the_packaged_chart_renders_the_whole_estate": "packaged; also == ADOPTER_EXPECTED / EXPECTED",
+    PARENT_TEST_FILE + "::test_the_directory_and_the_package_render_the_same_objects": "directory vs packaged object set: the literals it also pins move after the pin",
 }
 """Max's ruling 2026-11-03, option (a): tests that pin the parent's rendered
 object counts or sets as LITERALS. yadgarhq/chart moves those literals after a
@@ -429,7 +429,11 @@ adds, removes or renames one rendered object turns them red here and could
 never land if they blocked. Measured by vendoring `config` 0.2.7 with one extra
 ConfigMap on yadgarhq/chart@c218688: these 14 and
 `test_the_directory_and_the_package_render_the_same_objects` (below) are the
-15 tests that went red; nothing else did.
+15 tests that went red; nothing else did. The packaged test and the directory-versus-
+package test joined this list in yaadgaar 561, when chart's `packaged` fixture began
+packaging the vendored `charts/` (no `helm package -u`): they see the candidate, and
+they pin `ADOPTER_EXPECTED` / `EXPECTED` / `ADOPTER_OBJECTS`. The other five tests
+over that fixture run and block.
 
 THE LAST THREE PIN THE CERTIFICATE COUNT AND THE RENEWAL LADDER
 (`CERTIFICATES_AT_R5`, `LADDER`), which a ConfigMap never moves. Measured on
@@ -437,23 +441,7 @@ yadgarhq/platform#114 (tag P6), which adds three leaves: with the 14 above
 deselected, exactly these three went red, and yadgarhq/chart moves both
 literals after the pin like every other count here."""
 
-PUBLISHED_PIN_TESTS: dict[str, str] = {
-    PARENT_TEST_FILE + "::test_the_packaged_chart_renders_the_whole_estate": "packaged; also == ADOPTER_EXPECTED / EXPECTED",
-    PARENT_TEST_FILE + "::test_the_directory_and_the_package_render_the_same_objects": "directory (candidate) vs packaged (published): false red on any identity change",
-    PARENT_TEST_FILE + "::test_the_package_carries_every_subchart_so_an_adopter_needs_no_registry": "packaged",
-    PARENT_TEST_FILE + "::test_an_adopter_value_lands_in_the_rendered_child_object": "packaged (its CHART half is lost too)",
-    PARENT_TEST_FILE + "::test_a_value_for_one_child_does_not_reach_another": "packaged",
-    PARENT_TEST_FILE + "::test_no_knob_is_stated_in_two_configmaps": "packaged: the cross-chart knob gate is blind to the candidate",
-    PARENT_TEST_FILE + "::test_the_kind_example_on_heads_chart_probes_prometheus": "packaged",
-}
-"""Tests over chart's `packaged` fixture (`test_parent_chart.py`), which runs
-`helm package chart -u`: `-u` re-pulls every dependency from GHCR over the
-vendored candidate, so these test the PUBLISHED pin, never this pull request.
-They cannot see the candidate, and the directory-versus-package comparison
-reds falsely on any identity change. Deselected until chart's fixture packages
-what `charts/` already holds (chart-side follow-up)."""
-
-DESELECTED: dict[str, str] = {**LITERAL_COUNT_TESTS, **PUBLISHED_PIN_TESTS}
+DESELECTED: dict[str, str] = dict(LITERAL_COUNT_TESTS)
 
 PYTEST_ISOLATION = ["-p", "no:cacheprovider", "--rootdir=.", "--confcutdir=.", "-c", os.devnull]
 """No ini file, rootdir and conftest search pinned to the parent checkout's
@@ -591,8 +579,8 @@ def run_selection(budget: Budget, listed, known=None) -> tuple[subprocess.Comple
     if stale:
         raise Unusable(
             "the deselect list in yadgarhq/actions `scripts/pre_pin_parent.py` names tests "
-            "yadgarhq/chart no longer collects; update `LITERAL_COUNT_TESTS` / "
-            "`PUBLISHED_PIN_TESTS` to the parent's current names:"
+            "yadgarhq/chart no longer collects; update `LITERAL_COUNT_TESTS` "
+            "to the parent's current names:"
             + "".join(f"\n  {entry}" for entry in stale)
         )
     if overreach:
@@ -743,7 +731,7 @@ def main() -> int:
     print(
         f"pre-pin-parent: yadgarhq/chart main renders and lints with {name!r} "
         f"vendored at {pin}, the pin it already carries, and yadgarhq/chart's own tests "
-        f"(minus {len(deselected)} named literal-count and published-pin tests) add no failure."
+        f"(minus {len(deselected)} named literal-count tests) add no failure."
     )
     return 0
 
