@@ -142,6 +142,28 @@
         { "id": "chart-baseline" },
         { "id": "chart-network-policy" }
       ]
+    },
+    "template": {
+      "order": "The service class's order, by design (yaadgaar 1200, ADR-1617): a module created from a template is a service. This is a DESIGNED class, not a measured one. It exists so the two template repositories (module-template, module-template-db) get their hook rev moved by fan-out and the sweeper WITHOUT the `yadgar-class-service` topic, which would cut them a v0.1.0. `yadgar-class-template` is not in `next_version.OPT_IN`, so no repository carrying it ever releases. Keep this hook list equal to `service`'s; scripts/tests/test_class_template.py asserts it.",
+      "hooks": [
+        { "id": "gitleaks" },
+        { "id": "prettier", "exclude": "^(chart/templates/|proto/)" },
+        { "id": "hadolint" },
+        { "id": "actionlint" },
+        { "id": "cargo-fmt" },
+        { "id": "cargo-clippy" },
+        { "id": "complexity" },
+        { "id": "cargo-clippy-complexity" },
+        { "id": "cargo-deny" },
+        { "id": "observe-coverage" },
+        { "id": "helm-lint" },
+        { "id": "no-compiled-in-defaults" },
+        { "id": "run-block-size" },
+        { "id": "boot-reads-watched" },
+        { "id": "no-test-skips" },
+        { "id": "chart-baseline" },
+        { "id": "chart-network-policy" }
+      ]
     }
   },
   "overrides": {
