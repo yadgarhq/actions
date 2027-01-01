@@ -41,8 +41,9 @@ reports NO result for an object annotated `helm.sh/hook`, under any values
 (measured: it reads the release manifest, which helm keeps hooks out of; no
 trivy flag changes this). So for each pass above, `hook_pass` runs `helm
 template` with the same values file and api versions, keeps every rendered
-object carrying a `helm.sh/hook` annotation whose `# Source:` is THIS chart's
-own `templates/`, writes them to a scratch tree at their `chart/templates/...`
+object carrying a `helm.sh/hook` annotation -- this chart's own `templates/`
+AND its vendored subcharts' `charts/<sub>/templates/` (yaadgaar #530) --
+writes them to a scratch tree at their `chart/templates/...`
 path, and scans that tree with `--misconfig-scanners kubernetes` and the same
 unfiltered flags. A `Target` is therefore the same `chart/` path the helm
 scanner would have reported, so `.trivyignore.yaml` paths match unchanged.
@@ -52,9 +53,10 @@ annotations deleted. The hook results join the merge as one more pass each;
 they never reach the per-pass `helm` count refusals above, which still see
 only the helm scan. The hook pass refuses on its own: a `helm template` that
 exits non-zero, or a scan that returns fewer kubernetes results than files
-written. Hook objects of VENDORED subcharts (`# Source: <chart>/charts/...`)
-are NOT scanned yet -- they would add upstream findings that need reviewed
-ignore entries first (yaadgaar #526 follow-up).
+written. Hook objects of vendored subcharts reach `evaluate()` like any other
+finding: `is_upstream()` classifies them by their `chart/charts/...` path, so
+an upstream finding needs a reviewed `.trivyignore.yaml` entry at the exact
+file, and an estate-published subchart's finding is an estate finding.
 
 WHY THE SCAN ITSELF STAYS UNFILTERED, AND WHY `--config` AND `--ignorefile`
 BOTH POINT AT `/dev/null`. `.trivyignore.yaml` is not auto-detected, but trivy
@@ -182,7 +184,6 @@ LEGACY_TRIVYIGNORE = Path(".trivyignore")
 CHART = Path("chart")
 SKIPPING_CHART = "[helm scanner] Skipping chart"
 HOOK_ANNOTATION = "helm.sh/hook"
-OWN_TEMPLATES = f"{CHART.as_posix()}/templates/"
 # The one version this gate's own tests, and its real-repository proof, were
 # measured against. `trivy-action` installs its OWN default version (0.70.0,
 # measured) and puts it on `PATH` ahead of anything installed before it ran
@@ -811,10 +812,11 @@ def _run_pass(version: str, label: str, flags: list[str], chart_dir: Path, extra
 
 def hook_manifests(rendered: str) -> dict[str, list[str]]:
     """`helm template` output -> `{chart/templates/<file>: [document, ...]}`
-    for every object annotated `helm.sh/hook` that THIS chart's own
-    `templates/` produced. A rendered `# Source: <name>/templates/x.yaml`
-    maps to `chart/templates/x.yaml`, the `Target` trivy's helm scanner uses
-    for that file. A hook object with no `# Source:` line refuses rather than
+    for every object annotated `helm.sh/hook`, this chart's own and its
+    vendored subcharts'. A rendered `# Source: <name>/templates/x.yaml` maps
+    to `chart/templates/x.yaml`, and `# Source: <name>/charts/<sub>/templates/x.yaml`
+    to `chart/charts/<sub>/templates/x.yaml`, the `Target` trivy's helm
+    scanner uses for that file. A hook object with no `# Source:` line refuses rather than
     being dropped: it cannot be mapped back to a reviewed path.
     """
     out: dict[str, list[str]] = {}
@@ -833,8 +835,7 @@ def hook_manifests(rendered: str) -> dict[str, list[str]]:
         if source is None:
             raise Refused(f"a `{HOOK_ANNOTATION}` object in `helm template` output has no `# Source:` line.")
         target = f"{CHART.as_posix()}/{source.group(1).split('/', 1)[-1]}"
-        if target.startswith(OWN_TEMPLATES):
-            out.setdefault(target, []).append(doc.strip())
+        out.setdefault(target, []).append(doc.strip())
     return out
 
 
