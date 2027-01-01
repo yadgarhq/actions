@@ -140,7 +140,8 @@ def test_non_semver_baseline_with_no_plain_tag_asks_for_a_first_one():
     v = call(last="v0.1.0a7", tags=("v0.1.0a7", "v0.1.0a1"), messages=[message()])
     text = "\n".join(v.lines)
     assert "no plain" in text.lower()
-    assert "by hand" in text.lower()
+    assert "by hand" not in text.lower()
+    assert "GH013" in text
 
 
 def test_non_semver_baseline_beside_plain_tags_names_the_stray():

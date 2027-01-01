@@ -306,6 +306,11 @@ can read (yaadgaar 1105). That push can be a bot or docs-only merge. If the topi
 cannot be read, the job warns and tags nothing. The ruleset lets only the App
 create `refs/tags/v*`, so a first tag pushed by a person is refused.
 
+At pull-request time the `release_ready` job reads the same topics from the
+`pull_request` event payload, which needs no token, and reports that an opted-in
+untagged repository would release `v0.1.0`. When the payload carries no topics it
+states the rule instead. It never turns a run red.
+
 **Every one of those refuses rather than guesses, and that asymmetry is the whole
 design.** The `release-tags` ruleset blocks `deletion`, `update` and
 `non_fast_forward` on `refs/tags/v*` with no bypass actors, so a tag cannot be
