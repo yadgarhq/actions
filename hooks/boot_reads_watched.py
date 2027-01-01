@@ -397,9 +397,10 @@ WATCH_SET_FN = re.compile(r"\bfn\s+watch_set\b")
 #   * This gate trusts that the library's `files()` names every file the
 #     library reads. That is the library's own property, owned by its own suite
 #     (`yadgar-lifecycle`'s `tests/serve_tls_watch.rs`), not by this scan. Reads
-#     inside OTHER libraries -- `yadgar-store`'s `DB_PASSWORD_FILE`, sqlx's
-#     `DB_SSL_CA_FILE` in the `-db` repositories -- are outside this scan with or
-#     without a declaration.
+#     inside a library with no LIBRARY_MATERIALS entry are outside this scan
+#     with or without a declaration. `yadgar-store`'s `DB_PASSWORD_FILE` is
+#     covered (`CredentialSource::watched_files`), and so is sqlx's
+#     `DB_SSL_CA_FILE` read, through `PoolConfig::watched_files` (yaadgaar 274).
 #   * In a DECLARING repository the zero-read floor no longer catches a blind
 #     classifier. A shape this scan does not see -- a read through a helper
 #     crate other than `fs_err` -- passes with the marker and is refused
@@ -482,6 +483,25 @@ LIBRARY_MATERIALS = {
             "VALKEY_TLS_CLIENT_KEY_FILE",
             "YADGAR_VALKEY_PASSWORD_FILE",
         ),
+    ),
+    # `yadgar_store::credentials::CredentialSource` / `yadgar_store::pool::PoolConfig`
+    # (yaadgaar 274): verified at yadgarhq/store tag v0.9.7 (commit e4d03c3).
+    # `CredentialSource::resolve` (src/credentials.rs) reads the SecretFile path
+    # and nothing else; the pool's only boot read is sqlx loading `ssl_ca`
+    # (src/pool.rs `connect_options`). `watched_files()` returns exactly those.
+    # No `impl Material`, no cargo feature: PATHS kind. The crate root re-exports
+    # neither type, so the keys are the module paths consumers import.
+    "yadgar_store::credentials::CredentialSource": Library(
+        "yadgar-store",
+        None,
+        accessor="watched_files",
+        files=("DB_PASSWORD_FILE",),
+    ),
+    "yadgar_store::pool::PoolConfig": Library(
+        "yadgar-store",
+        None,
+        accessor="watched_files",
+        files=("DB_SSL_CA_FILE",),
     ),
 }
 

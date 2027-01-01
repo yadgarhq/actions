@@ -966,6 +966,109 @@ def test_a_cache_submodule_path_is_not_the_table_key(tmp_path):
     )
 
 # --------------------------------------------------------------------------
+# yaadgaar 274 step 4: `yadgar_store::credentials::CredentialSource` and
+# `yadgar_store::pool::PoolConfig`, PATHS library materials (store v0.9.7).
+#
+# `CredentialSource::resolve` reads the SecretFile path and nothing else; the
+# pool's only boot read is sqlx loading `ssl_ca`. `watched_files()` on each
+# returns exactly those. The crate root re-exports neither type, so the keys
+# are the module paths the -db repositories import. The shape below is
+# iam-db's `src/rotate.rs` `watch_set`.
+# --------------------------------------------------------------------------
+
+STORE_MARKERS = (
+    "// ADR-0523-LIBRARY-WATCHED: yadgar_store::credentials::CredentialSource\n"
+    "// ADR-0523-LIBRARY-WATCHED: yadgar_store::pool::PoolConfig\n"
+)
+
+WATCH_SET_STORE = (
+    STORE_MARKERS
+    + "pub fn watch_set(credential: &CredentialSource, pool: &PoolConfig) -> Inputs {\n"
+    "    let inputs = Inputs::of(tls);\n"
+    "    let inputs = credential\n"
+    "        .watched_files()\n"
+    "        .into_iter()\n"
+    "        .fold(inputs, |inputs, path| inputs.also(path));\n"
+    "    pool.watched_files()\n"
+    "        .into_iter()\n"
+    "        .fold(inputs, |inputs, path| inputs.also(path))\n"
+    "}\n"
+)
+
+ROTATE_STORE = ROTATE_LIBRARY + "\n" + WATCH_SET_STORE
+
+CARGO_STORE = CARGO_SERVE_TLS + (
+    'yadgar-store = { git = "https://github.com/yadgarhq/store.git", tag = "v0.9.7" }\n'
+)
+
+STORE_IMPORT = (
+    "use yadgar_store::credentials::CredentialSource;\n"
+    "use yadgar_store::pool::PoolConfig;\n"
+)
+
+
+def store_tree(
+    tmp_path: Path,
+    rotate: str = ROTATE_STORE,
+    cargo: str | None = CARGO_STORE,
+    store: str = STORE_IMPORT,
+) -> Path:
+    library_tree(tmp_path, rotate=rotate, cargo=cargo)
+    write(tmp_path, "src/rotate.rs", rotate + store)
+    return tmp_path
+
+
+def test_the_store_materials_are_measured_into_the_table():
+    """What `CredentialSource::resolve` and the pool's `ssl_ca` read at v0.9.7."""
+    credential = gate.LIBRARY_MATERIALS["yadgar_store::credentials::CredentialSource"]
+    pool = gate.LIBRARY_MATERIALS["yadgar_store::pool::PoolConfig"]
+    for entry in (credential, pool):
+        assert entry.crate == "yadgar-store"
+        assert entry.feature is None
+        assert entry.accessor == "watched_files"
+    assert credential.files == ("DB_PASSWORD_FILE",)
+    assert pool.files == ("DB_SSL_CA_FILE",)
+
+
+def test_a_db_fixture_declaring_the_store_markers_passes(tmp_path):
+    run_result = run(store_tree(tmp_path))
+    assert run_result.returncode == 0, run_result.stderr
+    assert "yadgar_store::credentials::CredentialSource" in run_result.stdout
+    assert "yadgar_store::pool::PoolConfig" in run_result.stdout
+
+
+def test_a_store_marker_with_no_fold_in_the_watch_set_is_refused(tmp_path):
+    rotate = ROTATE_LIBRARY + "\n" + STORE_MARKERS
+    run_result = run(store_tree(tmp_path, rotate=rotate))
+    assert run_result.returncode == 1
+    assert "watched_files()" in run_result.stderr
+
+
+def test_a_store_marker_without_the_crate_is_refused(tmp_path):
+    run_result = run(store_tree(tmp_path, cargo=CARGO_SERVE_TLS))
+    assert run_result.returncode == 1
+    assert "does not depend on `yadgar-store`" in run_result.stderr
+
+
+def test_a_store_marker_without_its_import_is_refused(tmp_path):
+    run_result = run(store_tree(tmp_path, store="pub fn nothing() {}\n"))
+    assert run_result.returncode == 1
+    assert "imports `CredentialSource` from `yadgar_store::credentials`" in (
+        run_result.stderr
+    )
+
+
+def test_a_store_crate_root_path_is_not_the_table_key(tmp_path):
+    """The crate root re-exports neither type, so the root path is unknown."""
+    rotate = ROTATE_STORE.replace(
+        "yadgar_store::pool::PoolConfig", "yadgar_store::PoolConfig"
+    )
+    run_result = run(store_tree(tmp_path, rotate=rotate))
+    assert run_result.returncode == 1
+    assert "`yadgar_store::PoolConfig` is not a library material" in run_result.stderr
+
+
+# --------------------------------------------------------------------------
 # Test code is not the subject, and the estate's own `File` is not std's.
 # --------------------------------------------------------------------------
 
