@@ -1012,6 +1012,43 @@ def test_no_line_of_the_body_reads_as_a_changelog_bullet(repo):
         assert pr_body.commit_entries(text.splitlines()) == ([], [], [])
 
 
+def body_for(repository):
+    text = fixture("iam-db")
+    return fan_out.body(TEMPLATE, repository, FIXTURES["iam-db"][0],
+                        fan_out.current_rev(text), "v1.35.0",
+                        fan_out.drift(text, hooks("iam-db")), True)
+
+
+HAND_PIN_SENTENCE = (
+    "This repository also pins `yadgarhq/actions` by hand: the `ref: <40hex> # vX.Y.Z` "
+    "line of the `path: .ci-actions` checkout in `.github/workflows/secret-scan.yaml`. "
+    "That pin must move to the peeled commit of `v1.35.0` in this pull request, or the "
+    "`secret-scan wiring tests` stay red."
+)
+
+
+def test_the_argocd_verify_body_says_the_hand_pin_must_move():
+    # yaadgaar 664, cheap option: the rewrite itself waits on the workflows
+    # permission question; until then the body names the file and the line.
+    risk = " ".join(pr_body.sections(body_for("yadgarhq/argocd-verify"))["Risk"])
+    assert HAND_PIN_SENTENCE in risk
+
+
+@pytest.mark.parametrize("repository", ["yadgarhq/iam-db", "yadgarhq/docs",
+                                        "yadgarhq/argocd", "yadgarhq/argocd-verify-x"])
+def test_another_consumers_body_does_not_mention_the_hand_pin(repository):
+    body = body_for(repository)
+    assert "secret-scan.yaml" not in body
+    assert ".ci-actions" not in body
+
+
+def test_the_hand_pin_sentence_is_no_changelog_bullet():
+    body = body_for("yadgarhq/argocd-verify")
+    for text in (body, wrap(body)):
+        assert not [l for l in text.splitlines() if pr_body.BULLET.match(l)]
+        assert pr_body.commit_entries(text.splitlines()) == ([], [], [])
+
+
 def test_the_body_still_answers_every_heading():
     found = pr_body.sections(generated_body())
     for heading in pr_body.REQUIRED:

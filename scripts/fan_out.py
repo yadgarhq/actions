@@ -471,6 +471,28 @@ def headings(text):
     return found
 
 
+# Consumers that also pin `yadgarhq/actions` by hand, outside `CONFIG`
+# (yaadgaar 664). argocd-verify's wiring test requires the `ref: <40hex> # vX.Y.Z`
+# line of its `path: .ci-actions` checkout to match the pre-commit `rev:`. The
+# fan-out writes one file, so the body names the pin until the rewrite lands.
+HAND_PINS = {
+    "yadgarhq/argocd-verify": ".github/workflows/secret-scan.yaml",
+}
+
+
+def hand_pin_note(repository, tag):
+    """The Risk paragraph naming a consumer's hand pin, or None."""
+    path = HAND_PINS.get(repository)
+    if path is None:
+        return None
+    return (
+        "This repository also pins `yadgarhq/actions` by hand: the "
+        f"`ref: <40hex> # vX.Y.Z` line of the `path: .ci-actions` checkout in `{path}`. "
+        f"That pin must move to the peeled commit of `{tag}` in this pull request, or "
+        "the `secret-scan wiring tests` stay red."
+    )
+
+
 def body(template, repository, cls, current, tag, changes, deployable):
     """The adoption pull request body, from the consumer's template: its own,
     else the organisation default.
@@ -526,6 +548,8 @@ def body(template, repository, cls, current, tag, changes, deployable):
             f"This repository carries `{DEPLOYABLE}`, and with no release nothing "
             "enters the parent chart's pin chain.",
         ]
+    if note := hand_pin_note(repository, tag):
+        risk += ["", note]
     risk += [
         "",
         "A newer hook can red a check that passed at the old rev. That is the gate "
