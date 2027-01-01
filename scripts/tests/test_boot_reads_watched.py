@@ -1069,6 +1069,103 @@ def test_a_store_crate_root_path_is_not_the_table_key(tmp_path):
 
 
 # --------------------------------------------------------------------------
+# yaadgaar 274: `yadgar_cache::tls`, a PATHS library read set keyed by MODULE.
+#
+# `tls::check` and `tls::certificates` read the CA and, when a client pair is
+# given, the client certificate and key, from paths the CALLER passes (gateway
+# parses its own `VALKEY_TLS_*`). `tls::watched_files(ca, pair)` returns
+# exactly those paths. The accessor is a free function of the module, not a
+# method of a type, so the key is the module path and the import evidence is
+# `use yadgar_cache::tls;`; the fold calls `tls::watched_files(..)`.
+# --------------------------------------------------------------------------
+
+CACHE_TLS_MARKER = "// ADR-0523-LIBRARY-WATCHED: yadgar_cache::tls\n"
+
+WITH_CACHE_TLS = (
+    CACHE_TLS_MARKER
+    + "pub fn with_valkey_tls(inputs: Inputs, ca: &Path, pair: Option<(&Path, &Path)>) -> Inputs {\n"
+    "    tls::watched_files(ca, pair)\n"
+    "        .into_iter()\n"
+    "        .fold(inputs, |inputs, path| inputs.also(path))\n"
+    "}\n"
+)
+
+ROTATE_CACHE_TLS = ROTATE_LIBRARY + "\n" + WITH_CACHE_TLS
+
+CACHE_TLS_IMPORT = "use yadgar_cache::tls;\n"
+
+
+def cache_tls_tree(
+    tmp_path: Path,
+    rotate: str = ROTATE_CACHE_TLS,
+    cargo: str | None = CARGO_CACHE,
+    limit: str = CACHE_TLS_IMPORT,
+) -> Path:
+    library_tree(tmp_path, rotate=rotate, cargo=cargo)
+    write(tmp_path, "src/limit.rs", limit)
+    return tmp_path
+
+
+def test_the_cache_tls_read_set_is_measured_into_the_table():
+    """What `tls::check` / `tls::certificates` read, and the accessor."""
+    entry = gate.LIBRARY_MATERIALS["yadgar_cache::tls"]
+    assert entry.crate == "yadgar-cache"
+    assert entry.feature is None
+    assert entry.accessor == "watched_files"
+    assert entry.files == (
+        "VALKEY_TLS_CA_FILE",
+        "VALKEY_TLS_CLIENT_CERT_FILE",
+        "VALKEY_TLS_CLIENT_KEY_FILE",
+    )
+
+
+def test_a_fixture_declaring_the_cache_tls_marker_passes(tmp_path):
+    run_result = run(cache_tls_tree(tmp_path))
+    assert run_result.returncode == 0, run_result.stderr
+    assert "yadgar_cache::tls" in run_result.stdout
+
+
+def test_a_cache_tls_marker_with_no_fold_in_the_watch_set_is_refused(tmp_path):
+    rotate = ROTATE_LIBRARY + "\n" + CACHE_TLS_MARKER
+    run_result = run(cache_tls_tree(tmp_path, rotate=rotate))
+    assert run_result.returncode == 1
+    assert "watched_files()" in run_result.stderr
+
+
+def test_a_cache_tls_marker_calling_the_module_by_full_path_only_is_refused(tmp_path):
+    """gateway's shape before the marker: `yadgar_cache::tls::check(..)` with no
+    `use`. Nothing then shows that the `tls` the fold calls is the library's."""
+    run_result = run(cache_tls_tree(tmp_path, limit="pub fn nothing() {}\n"))
+    assert run_result.returncode == 1
+    assert "imports `tls` from `yadgar_cache`" in run_result.stderr
+
+
+def test_a_cache_tls_marker_with_a_tls_alias_is_refused(tmp_path):
+    limit = CACHE_TLS_IMPORT + "use crate::local::mine as tls;\n"
+    run_result = run(cache_tls_tree(tmp_path, limit=limit))
+    assert run_result.returncode == 1
+    assert "aliases something `as tls`" in run_result.stderr
+
+
+def test_a_cache_tls_marker_without_the_crate_is_refused(tmp_path):
+    run_result = run(cache_tls_tree(tmp_path, cargo=CARGO_SERVE_TLS))
+    assert run_result.returncode == 1
+    assert "does not depend on `yadgar-cache`" in run_result.stderr
+
+
+def test_the_cache_tls_function_path_is_not_the_table_key(tmp_path):
+    """The key is the module; `yadgar_cache::tls::watched_files` is unknown."""
+    rotate = ROTATE_CACHE_TLS.replace(
+        "yadgar_cache::tls\n", "yadgar_cache::tls::watched_files\n"
+    )
+    run_result = run(cache_tls_tree(tmp_path, rotate=rotate))
+    assert run_result.returncode == 1
+    assert "`yadgar_cache::tls::watched_files` is not a library material" in (
+        run_result.stderr
+    )
+
+
+# --------------------------------------------------------------------------
 # Test code is not the subject, and the estate's own `File` is not std's.
 # --------------------------------------------------------------------------
 

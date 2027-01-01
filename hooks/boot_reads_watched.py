@@ -401,6 +401,8 @@ WATCH_SET_FN = re.compile(r"\bfn\s+watch_set\b")
 #     with or without a declaration. `yadgar-store`'s `DB_PASSWORD_FILE` is
 #     covered (`CredentialSource::watched_files`), and so is sqlx's
 #     `DB_SSL_CA_FILE` read, through `PoolConfig::watched_files` (yaadgaar 274).
+#     The Valkey TLS files that `yadgar_cache::tls` reads from caller-supplied
+#     paths are covered through `tls::watched_files` (yaadgaar 274).
 #   * In a DECLARING repository the zero-read floor no longer catches a blind
 #     classifier. A shape this scan does not see -- a read through a helper
 #     crate other than `fs_err` -- passes with the marker and is refused
@@ -424,10 +426,11 @@ class Library(NamedTuple):
     signature or an `impl Material` there.
 
     A PATHS library (`accessor` set) has no `impl Material`: it returns the
-    paths it read from a method, and the consumer adds each to its watch set
-    with `Inputs::also`. Its evidence on Side B is that fold, in production
-    code of the watch-set files: a call to `accessor` (`.watched_files()` or
-    `Type::watched_files`) and an `.also(` call. `files` names the variables
+    paths it read from a method (or, for a module key, a free function), and
+    the consumer adds each to its watch set with `Inputs::also`. Its evidence on
+    Side B is that fold, in production code of the watch-set files: a call to
+    `accessor` (`.watched_files()`, `Type::watched_files` or
+    `module::watched_files`) and an `.also(` call. `files` names the variables
     whose files the accessor returns, for the record and the report.
     """
 
@@ -502,6 +505,29 @@ LIBRARY_MATERIALS = {
         None,
         accessor="watched_files",
         files=("DB_SSL_CA_FILE",),
+    ),
+    # `yadgar_cache::tls` (yaadgaar 274): verified at yadgarhq/cache tag
+    # v0.1.7 (commit 9165411). `tls::check` and `tls::certificates`
+    # (src/tls.rs) read the CA and, when the caller passes a client pair, the
+    # client certificate and key, all through `Material::read_with`, from paths
+    # the CALLER supplies (gateway parses its own `VALKEY_TLS_*`, gateway#304).
+    # `tls::watched_files(ca, pair)` returns exactly those paths in read order;
+    # the crate's own test ties it to `read_with`. No `impl Material`, no cargo
+    # feature: PATHS kind. The accessor is a free function of the module, so the
+    # key is the MODULE path: the import evidence is `use yadgar_cache::tls;` and
+    # the fold calls `tls::watched_files(..)`. RESIDUAL: a `use` that reaches into
+    # the module (`use yadgar_cache::tls::check;`) also counts as the import, and
+    # this scan does not refuse a local `mod tls`, so the consumer's assembly test
+    # holds that its `tls` is the library's.
+    "yadgar_cache::tls": Library(
+        "yadgar-cache",
+        None,
+        accessor="watched_files",
+        files=(
+            "VALKEY_TLS_CA_FILE",
+            "VALKEY_TLS_CLIENT_CERT_FILE",
+            "VALKEY_TLS_CLIENT_KEY_FILE",
+        ),
     ),
 }
 
