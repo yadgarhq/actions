@@ -1005,11 +1005,22 @@ spec: {}
 """
 
 
-def test_hook_manifests_keeps_only_this_charts_own_hook_objects():
+def test_hook_manifests_keeps_every_hook_object_of_the_chart_and_its_subcharts():
+    """yaadgaar #530: a vendored subchart's hook object (`# Source:
+    <chart>/charts/<sub>/templates/...`) is scanned at its `chart/charts/...`
+    path, beside this chart's own; plain objects stay out."""
     got = trivy_gate.hook_manifests(HOOK_JOB + PLAIN_CM + UPSTREAM_HOOK)
-    assert list(got) == ["chart/templates/preflight.yaml"]
+    assert sorted(got) == [
+        "chart/charts/gateway-helm/templates/certgen.yaml",
+        "chart/templates/preflight.yaml",
+    ]
     assert "kind: Job" in got["chart/templates/preflight.yaml"][0]
     assert "ConfigMap" not in "".join(got["chart/templates/preflight.yaml"])
+
+
+def test_hook_manifests_maps_a_nested_subchart_hook_to_its_chart_path():
+    nested = UPSTREAM_HOOK.replace("platform/charts/gateway-helm/", "platform/charts/a/charts/b/")
+    assert list(trivy_gate.hook_manifests(nested)) == ["chart/charts/a/charts/b/templates/certgen.yaml"]
 
 
 def test_hook_manifests_groups_every_hook_object_of_one_template():
@@ -1084,6 +1095,31 @@ def test_a_hook_templates_finding_reaches_the_verdict(tmp_path, monkeypatch):
     assert ("chart/templates/preflight.yaml", "KSV-0014") in {(f.target, f.id) for f in findings}
     verdict = trivy_gate.evaluate(findings, [], TODAY, chart_dir)
     assert [f.target for f in verdict.estate_findings] == ["chart/templates/preflight.yaml"]
+
+
+def test_a_vendored_subcharts_hook_finding_reaches_the_verdict_as_upstream(tmp_path, monkeypatch):
+    """THE RED CASE #530 NAMED: a flagged hook object of a vendored upstream
+    subchart is scanned, classified upstream, and fails the gate until a
+    `.trivyignore.yaml` entry covers its exact file."""
+    monkeypatch.chdir(tmp_path)
+    chart_dir = estate_chart(tmp_path)
+    write_lock(chart_dir / "Chart.lock", [("gateway-helm", "https://example.test/charts", "1.2.3")])
+    ok = ([_helm_result("chart/templates/a.yaml")], "")
+    target = "chart/charts/gateway-helm/templates/certgen.yaml"
+    monkeypatch.setattr(
+        trivy_gate.subprocess,
+        "run",
+        fake_trivy_with_hooks(
+            {"values.yaml": ok, "estate-values.yaml": ok},
+            {"estate-values.yaml": HOOK_JOB + UPSTREAM_HOOK},
+            hook_findings={target: ["KSV-0114"]},
+        ),
+    )
+    findings = trivy_gate.findings_from_report(trivy_gate.run_trivy(chart_dir))
+    assert (target, "KSV-0114") in {(f.target, f.id) for f in findings}
+    verdict = trivy_gate.evaluate(findings, [], TODAY, chart_dir)
+    assert [f.target for f in verdict.unignored_findings] == [target]
+    assert verdict.estate_findings == []
 
 
 def test_the_hook_render_uses_each_passs_own_values_and_api_versions(tmp_path, monkeypatch):
