@@ -90,6 +90,7 @@ Tests: `python3 -m pytest scripts/tests/ -q`.
 
 from __future__ import annotations
 
+import ast
 import collections
 import os
 import re
@@ -219,14 +220,64 @@ def render_parent(values_flags: list[str], template_flags: list[str], outputs: d
             return ("template", str(example), rendered)
         if outputs is not None:
             outputs["example"] = rendered.stdout
+    if outputs is not None:
+        modules_only = render_modules_only(values_flags)
+        if modules_only is not None:
+            outputs["modules_only"] = modules_only
     return None
 
 
-CENSUS_RENDERS = ("ci", "example")
-"""The two parent renders whose object identities decide whether
+MODULES_ONLY_NAME = "MODULES_ONLY_VALUES"
+
+
+def modules_only_values(parent_chart: Path) -> str | None:
+    """PURE-ish: chart's `MODULES_ONLY_VALUES`, read from its test file.
+
+    `test_platform_enabled_false_removes_the_whole_platform_layer` counts the
+    render of these values (the eight modules with `platform` off), and
+    yadgarhq/chart publishes them nowhere else (yaadgaar 603). Read as a plain
+    string literal with `ast`, never executed. None when the file is missing,
+    unparsable, or does not state the name as one literal: the caller then
+    cannot compare that render and runs the literal-count tests (fail closed).
+    """
+    source = parent_chart.parent / PARENT_TEST_FILE
+    try:
+        tree = ast.parse(source.read_text())
+    except (OSError, SyntaxError, ValueError):
+        return None
+    for node in tree.body:
+        if (
+            isinstance(node, ast.Assign)
+            and any(isinstance(target, ast.Name) and target.id == MODULES_ONLY_NAME for target in node.targets)
+            and isinstance(node.value, ast.Constant)
+            and isinstance(node.value.value, str)
+        ):
+            return node.value.value
+    return None
+
+
+def render_modules_only(values_flags: list[str]) -> str | None:
+    """The parent over chart's `MODULES_ONLY_VALUES`, then the ci values, with
+    no `--api-versions`: the arguments the chart's own modules-only test renders
+    with. None when the literal is unreadable or the render refuses; a refusal
+    here is not a K-8 refusal (it was never rendered before), it only means
+    there is nothing to compare."""
+    text = modules_only_values(PARENT)
+    if text is None:
+        return None
+    with tempfile.TemporaryDirectory() as scratch:
+        path = Path(scratch) / "modules-only.yaml"
+        path.write_text(text)
+        rendered = helm("template", "ci-render-modules-only", str(PARENT), "-f", str(path), *values_flags)
+    return rendered.stdout if rendered.returncode == 0 else None
+
+
+CENSUS_RENDERS = ("ci", "example", "modules_only")
+"""The parent renders whose object identities decide whether
 `LITERAL_COUNT_TESTS` are deselected: `ci` is chart's defaults render
 (`EXPLICIT_TLS`, which k1 and the refusals test count), `example` its adopter
-render (`ADOPTER_VALUES`, `ADOPTER_OBJECTS` / `ADOPTER_EXPECTED`)."""
+render (`ADOPTER_VALUES`, `ADOPTER_OBJECTS` / `ADOPTER_EXPECTED`), `modules_only`
+the render with the platform off (`MODULES_ONLY_VALUES`, `EXPECTED`; yaadgaar 603)."""
 
 
 def identity_census(stdout: str) -> collections.Counter | None:

@@ -83,8 +83,8 @@ def phase_prefix():
     return "BASELINE_"
 
 
-def verdict(verb, example):
-    key = "STUB_" + phase_prefix() + ("EXAMPLE_" if example else "") + verb
+def verdict(verb, kind):
+    key = "STUB_" + phase_prefix() + kind + verb
     sys.stdout.write(os.environ.get(key + "_STDOUT", ""))
     sys.stderr.write(os.environ.get(key + "_STDERR", ""))
     sys.exit(int(os.environ.get(key + "_EXIT", "0")))
@@ -97,10 +97,18 @@ for flag, value in zip(argv, argv[1:]):
         sys.exit(1)
 
 if argv[0] == "lint":
-    verdict("LINT", False)
+    verdict("LINT", "")
 
 if argv[0] == "template":
-    verdict("TEMPLATE", any(a.endswith("example/values.yaml") for a in argv))
+    kind = ""
+    if any(a.endswith("example/values.yaml") for a in argv):
+        kind = "EXAMPLE_"
+    if argv[1] == "ci-render-modules-only":
+        kind = "MODULES_ONLY_"
+        first = argv[argv.index("-f") + 1]
+        with open(os.environ["STUB_LOG"] + ".modules", "a") as seen:
+            seen.write(pathlib.Path(first).read_text() + "\n=====\n")
+    verdict("TEMPLATE", kind)
 
 sys.exit(2)
 '''
@@ -636,7 +644,7 @@ def test_a_suite_that_collects_nothing_fails_closed(tmp_path):
     """pytest exits 5 for no tests; a green exit over nothing is no evidence.
     The identities move, so every listed test is deselected and nothing runs."""
     root = repository(tmp_path)
-    onboarded_with_example(root, "VALUE = 1\n", listed_tests())
+    onboarded_with_example(root, "VALUE = 1\n", MODULES_ONLY_SOURCE + listed_tests())
     result, _ = run(root, **renders(ESTATE, ONE_MORE_CONFIGMAP))
     assert result.returncode != 0
     assert "::error::" in result.stdout
@@ -724,19 +732,28 @@ def objects(*identities: tuple[str, str, str]) -> str:
 ESTATE = (("v1", "Service", "gateway"), ("apps/v1", "Deployment", "gateway"))
 ONE_MORE_CONFIGMAP = ESTATE + (("v1", "ConfigMap", "widget-extra"),)
 
+# What chart's `test_parent_chart.py` carries: a plain string literal the gate reads.
+MODULES_ONLY_SOURCE = 'MODULES_ONLY_VALUES = """\\\nplatform:\n  enabled: false\n"""\n'
+
 # Red only with the candidate vendored, so parent main's own run never excuses it.
-LISTED_RED_WHEN_VENDORED = VENDORED + listed_tests("    assert not vendored(), 'count moved'\n")
+LISTED_RED_WHEN_VENDORED = MODULES_ONLY_SOURCE + VENDORED + listed_tests("    assert not vendored(), 'count moved'\n")
 
 
-def renders(baseline_ci, vendored_ci, baseline_example=None, vendored_example=None) -> dict[str, str]:
-    """Stub stdout for the four renders the gate compares (the example
-    defaults to the ci render on each side)."""
+def renders(
+    baseline_ci, vendored_ci, baseline_example=None, vendored_example=None,
+    baseline_modules=None, vendored_modules=None,
+) -> dict[str, str]:
+    """Stub stdout for the six renders the gate compares (the example and the
+    modules-only render default to the ci render on each side)."""
     return {
         "STUB_BASELINE_TEMPLATE_STDOUT": objects(*baseline_ci),
         "STUB_TEMPLATE_STDOUT": objects(*vendored_ci),
         "STUB_BASELINE_EXAMPLE_TEMPLATE_STDOUT": objects(*(baseline_example or baseline_ci)),
         "STUB_EXAMPLE_TEMPLATE_STDOUT": objects(*(vendored_example or vendored_ci)),
+        "STUB_BASELINE_MODULES_ONLY_TEMPLATE_STDOUT": objects(*(baseline_modules or baseline_ci)),
+        "STUB_MODULES_ONLY_TEMPLATE_STDOUT": objects(*(vendored_modules or vendored_ci)),
     }
+
 
 
 def onboarded_with_example(root: Path, tests: str, listed: str) -> Path:
@@ -762,7 +779,7 @@ def test_a_label_change_that_moves_no_identity_runs_the_literal_tests_and_blocks
     literal-count tests run, and their non-count assertions block."""
     root = repository(tmp_path)
     labels = pre_pin_parent.PARENT_TEST_FILE + "::test_global_image_and_labels_still_render"
-    body = VENDORED + listed_tests().replace(
+    body = MODULES_ONLY_SOURCE + VENDORED + listed_tests().replace(
         "def test_global_image_and_labels_still_render():\n    pass\n",
         "def test_global_image_and_labels_still_render():\n    assert not vendored(), 'label lost'\n",
     )
@@ -874,6 +891,88 @@ def test_a_stale_literal_test_refuses_even_when_the_identities_did_not_move(tmp_
     assert f"\n  {gone}" in result.stdout
 
 
+# --------------------------------------------- the modules-only render (yaadgaar 603)
+
+
+def test_a_move_in_the_modules_only_render_alone_still_deselects(tmp_path):
+    """RED AT MAIN (yaadgaar 603): the ci and example renders are the same on
+    both sides, and only the render with the platform off gains an object (what
+    `test_platform_enabled_false_removes_the_whole_platform_layer` counts)."""
+    root = repository(tmp_path)
+    onboarded_with_example(root, PASSING_PARENT_TEST, LISTED_RED_WHEN_VENDORED)
+    result, _ = run(root, **renders(ESTATE, ESTATE, vendored_modules=ONE_MORE_CONFIGMAP))
+    assert result.returncode == 0, result.stdout
+    assert "::error::" not in result.stdout
+    assert "the object identities moved" in result.stdout
+    assert "modules_only: + ('v1', 'ConfigMap', 'widget-extra')" in result.stdout
+
+
+def test_a_modules_only_render_that_did_not_move_runs_the_literal_tests(tmp_path):
+    """The guard is not loosened: nothing moved in any of the three renders."""
+    root = repository(tmp_path)
+    onboarded_with_example(root, PASSING_PARENT_TEST, LISTED_RED_WHEN_VENDORED)
+    result, _ = run(root, **renders(ESTATE, ESTATE))
+    assert result.returncode == 1, result.stdout
+    assert "the object identities did not move" in result.stdout
+
+
+def test_the_modules_only_render_is_chart_own_literal_over_the_ci_values_and_no_api_versions(tmp_path):
+    """The render is `-f <MODULES_ONLY_VALUES> -f chart/ci/values.yaml`, the
+    arguments chart's own test renders with, and no `--api-versions`."""
+    root = repository(tmp_path)
+    directory = onboarded_with_example(root, PASSING_PARENT_TEST, LISTED_RED_WHEN_VENDORED)
+    (directory / "ci").mkdir()
+    (directory / "ci" / "values.yaml").write_text("tls:\n  enabled: true\n")
+    (directory / "ci" / "api-versions.txt").write_text("keda.sh/v1alpha1\n")
+    result, calls = run(root, **renders(ESTATE, ESTATE))
+    assert result.returncode == 1, result.stdout
+    modules = [c for c in calls if c[:2] == ["template", "ci-render-modules-only"]]
+    assert len(modules) == 2  # baseline and vendored
+    for call in modules:
+        assert call[2] == ".pre-pin-parent/chart"
+        assert call[3] == "-f" and call[4].endswith("modules-only.yaml")
+        assert call[5:] == ["-f", ".pre-pin-parent/chart/ci/values.yaml"]
+        assert "--api-versions" not in call
+    seen = (root.parent / "helm.log.modules").read_text().split("\n=====\n")
+    assert seen[0] == "platform:\n  enabled: false\n"
+
+
+def test_an_unreadable_modules_only_literal_means_unsure_and_the_literal_tests_run(tmp_path):
+    """FAIL CLOSED: chart's test file states no plain `MODULES_ONLY_VALUES`
+    string, so there is no render to compare even though ci and example moved."""
+    root = repository(tmp_path)
+    onboarded_with_example(root, PASSING_PARENT_TEST, VENDORED + listed_tests("    assert not vendored()\n"))
+    result, calls = run(root, **renders(ESTATE, ONE_MORE_CONFIGMAP))
+    assert result.returncode == 1, result.stdout
+    assert "cannot compare the object identities" in result.stdout
+    assert "modules_only" in result.stdout
+    assert not any(c[:2] == ["template", "ci-render-modules-only"] for c in calls)
+
+
+def test_a_modules_only_render_that_refuses_means_unsure_and_the_literal_tests_run(tmp_path):
+    root = repository(tmp_path)
+    onboarded_with_example(root, PASSING_PARENT_TEST, LISTED_RED_WHEN_VENDORED)
+    result, _ = run(root, STUB_MODULES_ONLY_TEMPLATE_EXIT="1", **renders(ESTATE, ONE_MORE_CONFIGMAP))
+    assert result.returncode == 1, result.stdout
+    assert "cannot compare the object identities" in result.stdout
+    assert "::error::yadgarhq/chart main refuses" not in result.stdout  # a modules-only refusal is not a K-8 refusal
+
+
+def test_modules_only_values_reads_a_plain_literal_and_nothing_else(tmp_path):
+    source = tmp_path / "scripts" / "tests" / "test_parent_chart.py"
+    source.parent.mkdir(parents=True)
+    chart_dir = tmp_path / "chart"
+    assert pre_pin_parent.modules_only_values(chart_dir) is None  # no file
+    source.write_text("MODULES_ONLY_VALUES = 'a: 1\\n'\n")
+    assert pre_pin_parent.modules_only_values(chart_dir) == "a: 1\n"
+    source.write_text("MODULES_ONLY_VALUES = 'a: ' + '1'\n")
+    assert pre_pin_parent.modules_only_values(chart_dir) is None  # computed, not literal
+    source.write_text("OTHER = 'a: 1'\n")
+    assert pre_pin_parent.modules_only_values(chart_dir) is None  # absent
+    source.write_text("def (:\n")
+    assert pre_pin_parent.modules_only_values(chart_dir) is None  # unparsable
+
+
 def test_identity_census_is_pure_and_counts_duplicates():
     census = pre_pin_parent.identity_census(objects(*ESTATE, ESTATE[0]) + "---\n# empty\n---\nfoo: bar\n")
     assert census == {("v1", "Service", "gateway"): 2, ("apps/v1", "Deployment", "gateway"): 1}
@@ -896,7 +995,9 @@ def test_a_deselect_that_would_also_drop_an_unlisted_test_refuses(tmp_path):
     """pytest's `--deselect` is a prefix match; `test_x` would swallow `test_x_y`."""
     swallowed = sorted(pre_pin_parent.DESELECTED)[0].split("::", 1)[1] + "_too"
     root = repository(tmp_path)
-    onboarded_with_example(root, PASSING_PARENT_TEST, listed_tests() + f"def {swallowed}():\n    assert False\n")
+    onboarded_with_example(
+        root, PASSING_PARENT_TEST, MODULES_ONLY_SOURCE + listed_tests() + f"def {swallowed}():\n    assert False\n"
+    )
     result, _ = run(root, **renders(ESTATE, ONE_MORE_CONFIGMAP))
     assert result.returncode == 1
     assert "would also drop" in result.stdout and swallowed in result.stdout
