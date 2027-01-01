@@ -121,8 +121,9 @@ def chart(directory: Path, name: str, version: str = "9.9.9") -> Path:
     return directory
 
 
-# (LITERAL_COUNT_TESTS, PUBLISHED_PIN_TESTS): moved by hand, with the list.
-EXPECTED_LIST_SIZES = (17, 7)
+# LITERAL_COUNT_TESTS: moved by hand, with the list. PUBLISHED_PIN_TESTS is gone
+# (yaadgaar 561): chart's `packaged` fixture packages the vendored `charts/`.
+EXPECTED_LITERAL_COUNT_SIZE = 19
 
 PASSING_PARENT_TEST = "def test_the_parent_is_fine():\n    assert True\n"
 
@@ -1017,13 +1018,40 @@ def test_the_deselect_list_is_named_exact_and_reasoned():
     """The list cannot silently grow: every entry is one named function in the
     parent's test file (no bare file, no class, no params), every one carries
     its reason, and the count is a literal here, moved by hand with the list."""
-    literal, published = pre_pin_parent.LITERAL_COUNT_TESTS, pre_pin_parent.PUBLISHED_PIN_TESTS
-    assert set(pre_pin_parent.DESELECTED) == set(literal) | set(published)
-    assert not set(literal) & set(published)
+    literal = pre_pin_parent.LITERAL_COUNT_TESTS
+    assert set(pre_pin_parent.DESELECTED) == set(literal)
     for nodeid, reason in pre_pin_parent.DESELECTED.items():
         assert re.fullmatch(re.escape(pre_pin_parent.PARENT_TEST_FILE) + r"::test_\w+", nodeid), nodeid
         assert reason.strip(), nodeid
-    assert (len(literal), len(published)) == EXPECTED_LIST_SIZES
+    assert len(literal) == EXPECTED_LITERAL_COUNT_SIZE
+
+
+def test_the_published_pin_list_is_gone():
+    """yaadgaar 561: chart's `packaged` fixture packages what `charts/` holds, so
+    its tests see the candidate and gate pin PRs again. Nothing is deselected for
+    reading the published pin."""
+    assert not hasattr(pre_pin_parent, "PUBLISHED_PIN_TESTS")
+
+
+def test_the_two_tests_that_pin_a_literal_through_the_package_are_literal_count_tests():
+    """They assert ADOPTER_EXPECTED / EXPECTED / ADOPTER_OBJECTS through the
+    package, so a module PR that adds one object must still be able to land."""
+    for name in (
+        "test_the_packaged_chart_renders_the_whole_estate",
+        "test_the_directory_and_the_package_render_the_same_objects",
+    ):
+        assert f"{pre_pin_parent.PARENT_TEST_FILE}::{name}" in pre_pin_parent.LITERAL_COUNT_TESTS
+
+
+def test_the_five_other_packaged_tests_run_and_block():
+    for name in (
+        "test_the_package_carries_every_subchart_so_an_adopter_needs_no_registry",
+        "test_an_adopter_value_lands_in_the_rendered_child_object",
+        "test_a_value_for_one_child_does_not_reach_another",
+        "test_no_knob_is_stated_in_two_configmaps",
+        "test_the_kind_example_on_heads_chart_probes_prometheus",
+    ):
+        assert f"{pre_pin_parent.PARENT_TEST_FILE}::{name}" not in pre_pin_parent.DESELECTED
 
 
 def test_an_exit_1_that_names_no_failing_test_fails_closed(tmp_path):

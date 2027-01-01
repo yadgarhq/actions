@@ -194,10 +194,9 @@ def test_a_green_suite_lets_the_pin_through(tmp_path):
 
 
 def test_nothing_is_deselected_at_release_time(tmp_path):
-    """The PR-time gate deselects the literal-count tests (identities moved)
-    and the published-pin tests (`helm package -u` re-pulls the published
-    pin). At release time the module IS published, so both test the right
-    thing: the whole suite runs."""
+    """The PR-time gate deselects the literal-count tests (identities moved).
+    At release time the module IS published, so they test the right thing:
+    the whole suite runs."""
     root = checkout(tmp_path)
     log = tmp_path / "pytest.log"
     interpreter = tmp_path / "fake-python"
