@@ -62,7 +62,7 @@ repos:
   # `always_run` with `pass_filenames: false`, because the question is about the
   # WHOLE directory. A collision is a property of two files together, and a hook
   # that only saw the changed one would miss half of every collision it exists to
-  # find — the same reasoning `versions_pinned.py` uses in `yadgarhq/argocd`.
+  # find — the reasoning behind `yadgarhq/argocd`'s retired `versions_pinned.py` (ADR-0848).
   - repo: local
     hooks:
       - id: one-source-per-knob
