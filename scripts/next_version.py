@@ -159,6 +159,37 @@ def opted_in(topics):
     return isinstance(topics, list) and any(t in topics for t in OPT_IN)
 
 
+def event_topics(path):
+    """The repository's topics out of the webhook payload at `path`, or None.
+
+    PR mode holds no token, so it cannot ask the topics API (yaadgaar 1118). The
+    `pull_request` payload the runner already wrote carries `repository.topics`,
+    set by an administrator of the repository and not by the pull request under
+    review. None is "unknown" on ANY failure, never "no topics": the caller then
+    states the rule rather than a verdict, and nothing here can redden a run.
+    """
+    if not path:
+        return None
+    try:
+        with open(path, encoding="utf-8") as fh:
+            names = json.load(fh)["repository"]["topics"]
+    except Exception:  # unreadable, not JSON, or not the shape: unknown
+        return None
+    if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+        return None
+    return names
+
+
+# WHAT A PERSON CAN DO ABOUT A TAG. The `release-tags` ruleset lets only the
+# release App create `refs/tags/v*`, so a tag pushed by a person is refused
+# (GH013). Every refusal that used to say "cut the tag by hand" names this.
+TAG_BY_ADMIN = (
+    "The `release-tags` ruleset lets only the release App create `v*` tags, so a",
+    "person's push is refused (GH013): an administrator of the repository has to",
+    "cut the intended tag, with a bypass on that ruleset.",
+)
+
+
 def fetch_topics(repo, token):
     """`GET /repos/{repo}/topics` as a list of names, or None on ANY failure.
 
@@ -286,9 +317,9 @@ def repair(last, tags):
     else:
         lines += [
             "There is **no plain** `vMAJOR.MINOR.PATCH` tag in this repository at",
-            "all, so there is nothing to move: cut the first plain one by hand and",
+            "all, so there is nothing to move: the first plain tag has to be cut and",
             "every tag after it is derived from the Changelog again.",
-        ]
+        ] + list(TAG_BY_ADMIN)
     return lines
 
 
@@ -312,9 +343,9 @@ def refuse_entries(last, bots, files):
     return 1, [
         f"No parseable Changelog entries since `{last}`, so no version could be",
         "derived and **nothing was tagged** — on a repository that carries tags",
-        "and has therefore opted into the release model. Cut the intended tag by",
-        "hand, and check why the message that landed carries no Changelog.",
-    ]
+        "and has therefore opted into the release model. Check why the message",
+        "that landed carries no Changelog.",
+    ] + list(TAG_BY_ADMIN)
 
 
 def compute(last, base, entries, matches):
@@ -419,21 +450,21 @@ def derive(last, tags, messages, bots, files, first_release=False):
         # NO TAG AND NO GUESS. A `- feat!:` the wrap pushed to column 0 is a
         # second entry to one reading and prose to the other, and the two imply
         # different releases. It does not self-heal the way the HEAD gate does —
-        # the commit stays in the range — so the way out is a tag cut by hand,
-        # which is already how the first tag of every repository is cut.
+        # the commit stays in the range — so the way out is a tag an
+        # administrator cuts (`TAG_BY_ADMIN`): the ruleset refuses a person.
         return Verdict(1, "", "", entries, out + [
             f"The Changelog since `{last}` is **ambiguous** under GitHub's",
             "72-column wrap, so no version was derived and nothing was tagged.",
             f"Read strictly: {len(matches)} entries implying a",
             f"**{bump_for(matches)}** bump. Read as the wrap explains it:",
             f"{len(lenient)} entries implying a **{bump_for(lenient)}**.",
-            "Cut the intended tag by hand."])
+            ] + list(TAG_BY_ADMIN))
 
     nxt, note, lines = compute(last, base, entries, matches)
     return Verdict(0, nxt, note, entries, out + lines)
 
 
-def ready(last, tags, body):
+def ready(last, tags, body, topics=None):
     """PR-time release readiness (yaadgaar 324, ADR-1076): a verdict and a level.
 
     ONLY THE BASELINE DECIDES THE EXIT CODE. ADR-1076 rules it: a repository
@@ -452,11 +483,34 @@ def ready(last, tags, body):
     NO `git log` AND NO API. On `pull_request` HEAD is the merge ref, so a
     `last..HEAD` range would hold the branch's own commit messages, which never
     reach `main` under a squash merge. The body is the message that will.
+
+    `topics` is the repository's topic list as the event payload carries it
+    (yaadgaar 1118), or None when unknown. It matters only with zero tags, and
+    it goes through `opted_in`, the predicate the merge-time `version` job asks.
     """
     out = ["## Release readiness", ""]
+    if not tags and isinstance(topics, list):
+        if not opted_in(topics):
+            return Verdict(0, "", "", [], out + [
+                "This repository carries **no** `v*` tag and none of the",
+                f"{OPT_IN_TEXT} topics, so it is not on the release model and",
+                "this merge will not release."]), "notice"
+        entries, _, _ = commit_entries(body.splitlines())
+        if not entries:
+            return Verdict(0, "", "", [], out + [
+                "This repository carries **no** `v*` tag and it carries a",
+                f"{OPT_IN_TEXT} topic, so its first release is `v{FIRST}`.",
+                "This body carries no Changelog bullet this can read, so the",
+                "merge-time `version` job decides: any commit in the history",
+                "with a readable bullet lets it cut `v{}`.".format(FIRST)]), "ok"
+        return Verdict(0, FIRST, "first release", entries, out + [
+            "This repository carries **no** `v*` tag and it carries a",
+            f"{OPT_IN_TEXT} topic. As written, this body",
+            f"would release **`v{FIRST}`**. The merge-time derivation reads the whole history,",
+            "and a first release is `v{}` whatever the bump.".format(FIRST)]), "ok"
     if not tags:
-        # NO TOPIC READ HERE: this mode asks no API. So the notice states the
-        # rule rather than the outcome (yaadgaar 1105).
+        # TOPICS UNKNOWN (no event payload, or one without them): the notice
+        # states the rule rather than the outcome (yaadgaar 1105).
         return Verdict(0, "", "", [], out + [
             "This repository carries **no** `v*` tag. If it carries a",
             f"{OPT_IN_TEXT} topic, the merge-time `version` job cuts `v{FIRST}`",
@@ -491,7 +545,7 @@ def ready(last, tags, body):
 
 def pr_main():
     """`--pr`: what `release_ready` runs. Reads tags from the checkout, the body
-    from `BODY`, and nothing else."""
+    from `BODY`, the topics from the event payload, and nothing else."""
     # THE TAG LISTING IS READ WITH ITS EXIT CODE, because `sh` drops it. A git
     # that fails would list nothing, `ready` would read zero tags, and the gate
     # would answer with a green notice: fail-open. `describe` may fail by
@@ -505,7 +559,8 @@ def pr_main():
         return 1
     last = sh("git", "describe", "--tags", "--abbrev=0", "--match", "v*")
     tags = [t for t in listing.stdout.splitlines() if t.strip()]
-    verdict, level = ready(last, tags, os.environ.get("BODY") or "")
+    topics = event_topics(os.environ.get("GITHUB_EVENT_PATH"))
+    verdict, level = ready(last, tags, os.environ.get("BODY") or "", topics)
     text = "\n".join(verdict.lines)
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as fh:
         fh.write(text + "\n")
