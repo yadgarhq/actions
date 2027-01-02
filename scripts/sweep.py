@@ -595,6 +595,13 @@ def class_hooks_at_tag(api, owner, name, cls, to):
             loaded = fan_out.load_classes(text)
         except (ValueError, UnicodeDecodeError, KeyError, AttributeError, TypeError) as exc:
             raise Skip(f"C5: classes.json at {to} is not readable: {type(exc).__name__}") from None
+        # yaadgaar 1568: `expected_hooks` trusts the shape of `overrides`; a
+        # non-object there would raise outside C5's catch (an `error:` row),
+        # and a list of pairs would pass `dict()` as options nobody wrote.
+        overrides = loaded["overrides"]
+        mine = overrides.get(name, {}) if isinstance(overrides, dict) else None
+        need(isinstance(mine, dict) and all(isinstance(o, dict) for o in mine.values()),
+             f"C5: classes.json at {to}: `overrides` for {name} is not an object of objects")
         return fan_out.expected_hooks(loaded, cls, name)
     return hooks
 
