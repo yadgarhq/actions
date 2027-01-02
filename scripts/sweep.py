@@ -570,9 +570,14 @@ def check_rendered(base_text, head_text, frm, to, hooks_at_tag):
         need(fan_out.current_rev(base_text) == frm,
              f"P6: the title says from {frm}, the base is at another rev")
         need(fan_out.semver(to) > fan_out.semver(frm), f"C5: {frm} -> {to} does not move forward")
-        expected = fan_out.render(base_text, hooks_at_tag(), to)
+        hooks = hooks_at_tag()
+        expected = fan_out.render(base_text, hooks, to)
+        # What `render` wrote must parse back to exactly the class: an option
+        # key or value classes.json did not check cannot smuggle lines in.
+        back = [(u.id, u.opts) for u in fan_out.parse(expected).units]
     except Refusal as exc:
         raise Skip(f"C5: {exc}") from None
+    need(back == hooks, f"C5: the class at {to} does not render back to itself")
     need(head_text == expected, f"C5: the head is not the class at {to} rendered on the base")
 
 
@@ -587,9 +592,10 @@ def class_hooks_at_tag(api, owner, name, cls, to):
              and isinstance(content, str), f"C5: no classes.json file at {to}")
         try:
             text = base64.b64decode(content).decode("utf-8")
-        except (ValueError, UnicodeDecodeError):
-            raise Skip(f"C5: classes.json at {to} did not decode") from None
-        return fan_out.expected_hooks(fan_out.load_classes(text), cls, name)
+            loaded = fan_out.load_classes(text)
+        except (ValueError, UnicodeDecodeError, KeyError, AttributeError, TypeError) as exc:
+            raise Skip(f"C5: classes.json at {to} is not readable: {type(exc).__name__}") from None
+        return fan_out.expected_hooks(loaded, cls, name)
     return hooks
 
 

@@ -605,6 +605,76 @@ def test_a_rendered_adoption_with_no_classes_json_at_the_tag_is_skipped():
     assert "C5" in got["reason"]
 
 
+def with_override(case, data, hook_id, opts):
+    """`data` with an override for `case.repo` on `hook_id`, and the head rendered from it."""
+    data = json.loads(json.dumps(data))
+    data["overrides"][case.repo] = {hook_id: opts}
+    cls = fan_out.class_of(case.meta["topics"], data["topic_prefix"])[0]
+    head = fan_out.render(case.text(case.tip), fan_out.expected_hooks(data, cls, case.repo),
+                          "v1.38.2")
+    case.set_text(case.head, head)
+    return data
+
+
+def test_an_override_at_the_tag_is_rendered_and_merges():
+    case, data = rendered_case()
+    put_tag_classes(case, with_override(case, data, "chart-required-defaults",
+                                        {"args": ["--strict"]}))
+    got = case.judge()
+    assert got["action"] == "merge", got
+
+
+def test_an_override_the_tag_does_not_carry_is_skipped_even_if_main_does():
+    case, data = rendered_case()
+    overridden = with_override(case, data, "chart-required-defaults", {"args": ["--strict"]})
+    main = classes()
+    cls = fan_out.class_of(case.meta["topics"], data["topic_prefix"])[0]
+    main["classes"][cls] = overridden["classes"][cls]
+    main["overrides"] = overridden["overrides"]
+    got = sweep.judge(Fake(case.data), OWNER, case.repo, case.n, main, NOW)
+    assert got["action"] == "skip", got
+    assert "C5" in got["reason"]
+
+
+def test_a_rendered_adoption_that_moves_back_is_skipped():
+    case, data = rendered_case()
+    title = case.pr["title"].replace("from v1.37.1 to v1.38.2", "from v1.38.2 to v1.37.1")
+    case.pr["title"] = title
+    case.commit["commit"]["message"] = title
+    text = case.text(case.tip).replace("    rev: v1.37.1\n", "    rev: v1.38.2\n")
+    case.set_text(case.tip, text)
+    cls = fan_out.class_of(case.meta["topics"], data["topic_prefix"])[0]
+    case.set_text(case.head, fan_out.render(text, fan_out.expected_hooks(data, cls, case.repo),
+                                            "v1.37.1"))
+    case.data[f"repos/{OWNER}/actions/git/ref/tags/v1.37.1"] = case.data[
+        f"repos/{OWNER}/actions/git/ref/tags/v1.38.2"]
+    got = skipped(case, "C")
+    assert "does not move forward" in got["reason"]
+
+
+def test_an_unreadable_classes_json_at_the_tag_is_a_c5_skip():
+    case, _ = rendered_case()
+    case.data[f"repos/{OWNER}/actions/contents/classes.json?ref={case.tag_commit}"][
+        "content"] = base64.b64encode(b"{not json").decode()
+    got = skipped(case, "C")
+    assert "C5" in got["reason"]
+    assert not got["reason"].startswith("error:")
+
+
+def test_a_class_option_that_does_not_render_back_is_a_c5_skip():
+    # An option key with a newline writes a second option line `render` never
+    # meant; it parses back as two keys, not the class's one.
+    case, data = rendered_case()
+    bad = with_override(case, data, "chart-required-defaults", {"args": ["x"]})
+    bad["overrides"][case.repo] = {"chart-required-defaults": {"args: [x]\n        files": "y"}}
+    cls = fan_out.class_of(case.meta["topics"], bad["topic_prefix"])[0]
+    case.set_text(case.head, fan_out.render(case.text(case.tip),
+                                            fan_out.expected_hooks(bad, cls, case.repo), "v1.38.2"))
+    put_tag_classes(case, bad)
+    got = skipped(case, "C")
+    assert "C5" in got["reason"]
+
+
 def test_a_rendered_adoption_that_changes_a_second_file_is_skipped():
     case, _ = rendered_case()
     case.compare["files"].append(dict(case.compare["files"][0], filename="README.md"))
