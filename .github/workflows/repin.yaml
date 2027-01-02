@@ -375,3 +375,183 @@ jobs:
           parent=$(git rev-parse HEAD)
           python3 -E -s "$DIR/repin_publish.py" publish "$BRANCH" "$TITLE" \
             "$RUNNER_TEMP/repin_body.md" "$parent"
+
+  # YAADGAAR 706, ADR-0561: THE PROTO LANE. Nothing moved a consumer's
+  # `PROTO_VERSION`: the job above moves Cargo git tags only, and `fan-out.yaml`
+  # moves the actions hook block only. Every proto consumer but one already
+  # calls this workflow daily at `@main`, so this job is ADR-0561's nightly
+  # backstop with no edit in any consumer. `scripts/proto_repin.py` says why
+  # each rule below holds; `scripts/tests/test_proto_repin.py` holds them.
+  #
+  # A JOB OF ITS OWN, so a proto failure cannot stop the Cargo re-pin, nor the
+  # Cargo re-pin this one, and with its own queue for the reason the job above
+  # gives (yaadgaar 524).
+  #
+  # ITS OWN LANE, `proto-pin/<tag>`, which the sweeper does not merge. ADR-1422
+  # (accepted by ADR-1918): a new RPC in a service this consumer implements
+  # fails the build, and its implementation lands on this same pull request.
+  # The red build is the signal, and nothing here suppresses it.
+  proto:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: repin-proto-${{ github.repository }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: the actions commit this job runs (ADR-0981)
+        id: own_sha
+        env:
+          OWN_SHA: ${{ fromJSON(toJSON(job)).workflow_sha }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$OWN_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::job.workflow_sha is not a 40-hex commit SHA: '${OWN_SHA}'. There is no fallback to main (ADR-0981)."
+            exit 1
+          fi
+          echo "sha=${OWN_SHA}" >> "$GITHUB_OUTPUT"
+
+      - if: github.repository != 'yadgarhq/actions'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          repository: yadgarhq/actions
+          ref: ${{ steps.own_sha.outputs.sha }}
+          path: .ci-actions
+
+      - name: where the planner is, and whether this repository pins proto
+        id: where
+        env:
+          UNDER_REVIEW: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # THE REPOSITORY NAME DECIDES, as in the job above.
+          if [ "$UNDER_REVIEW" = "yadgarhq/actions" ]; then
+            dir=scripts
+          else
+            dir=.ci-actions/scripts
+          fi
+          for script in proto_repin.py repin_publish.py repin.py fan_out.py; do
+            if [ ! -f "$dir/$script" ]; then
+              echo "::error::the proto re-pin script is missing at $dir/$script"
+              exit 1
+            fi
+          done
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+          if [ -f PROTO_VERSION ] && [ -f PROTO_PATHS ]; then
+            echo "proto=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "proto=false" >> "$GITHUB_OUTPUT"
+            echo "_No \`PROTO_VERSION\` and \`PROTO_PATHS\` here, so there is no proto pin to advance._" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      # `--paginate`: proto is past 30 tags, and a first page read as the whole
+      # set would order a subset. Each `# after:` repository's pin is read on its
+      # default branch; one that cannot be read reddens the step, never reads as
+      # no cap. Every repository here is public, so `github.token` is enough.
+      - name: list proto's tags and the pins this one must not pass
+        if: steps.where.outputs.proto == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIR: ${{ steps.where.outputs.dir }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          gh api "repos/${OWNER}/proto/tags" --paginate --jq '.[].name' > "$RUNNER_TEMP/proto-tags"
+          mkdir -p "$RUNNER_TEMP/after"
+          python3 -E -s "$DIR/proto_repin.py" after PROTO_PATHS > "$RUNNER_TEMP/after.txt"
+          while read -r name; do
+            [ -n "$name" ] || continue
+            gh api "repos/${OWNER}/${name}/contents/PROTO_VERSION" \
+              -H "Accept: application/vnd.github.raw" > "$RUNNER_TEMP/after/${name}"
+          done < "$RUNNER_TEMP/after.txt"
+
+      - name: is the proto pin behind
+        id: plan
+        if: steps.where.outputs.proto == 'true'
+        env:
+          DIR: ${{ steps.where.outputs.dir }}
+        run: |
+          set -euo pipefail
+          python3 -E -s "$DIR/proto_repin.py" plan "$RUNNER_TEMP/proto-tags" "$RUNNER_TEMP/after" \
+            "$RUNNER_TEMP/proto_plan.json" "$RUNNER_TEMP/proto_body.md"
+
+      - name: is the release App configured here
+        id: cred
+        if: steps.plan.outputs.stale == 'true'
+        env:
+          CLIENT_ID: ${{ secrets.RELEASE_APP_CLIENT_ID }}
+          APP_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -n "$CLIENT_ID" ] && [ -n "$APP_KEY" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "_No release App is configured for this repository, so nothing was proposed._" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      # Scoped to THIS repository by the action's default, as in the job above.
+      - name: mint the token that opens the pull request
+        id: app
+        if: steps.cred.outputs.configured == 'true'
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ secrets.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      # A CLOSED pull request declines the bump; an open one a person pushed to
+      # is left alone (ADR-1422: the implementation lands there).
+      - name: has this proto bump already been proposed
+        id: proposed
+        if: steps.cred.outputs.configured == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          DIR: ${{ steps.where.outputs.dir }}
+          BRANCH: ${{ steps.plan.outputs.branch }}
+          TITLE: ${{ steps.plan.outputs.title }}
+        run: |
+          set -euo pipefail
+          python3 -E -s "$DIR/proto_repin.py" state "$BRANCH" "$TITLE"
+
+      - uses: bufbuild/buf-action@37ac33d8960807670a6e9719080e885197b09cc6 # v1.7.0
+        if: steps.proposed.outputs.proceed == 'true'
+        with:
+          setup_only: true
+
+      # THE SAME EXPORT `ci-pr.yaml`'s `proto` job compares against, line for
+      # line, so `ci / proto` is green by construction on this pull request.
+      - name: move the pin and re-export proto
+        if: steps.proposed.outputs.proceed == 'true'
+        env:
+          DIR: ${{ steps.where.outputs.dir }}
+        run: |
+          set -euo pipefail
+          python3 -E -s "$DIR/proto_repin.py" apply "$RUNNER_TEMP/proto_plan.json"
+          PIN=$(tr -d '[:space:]' < PROTO_VERSION)
+          mapfile -t PATHS < <(grep -v '^\s*#' PROTO_PATHS | grep -v '^\s*$')
+          ARGS=()
+          for p in "${PATHS[@]}"; do ARGS+=(--path "$p"); done
+          rm -rf proto
+          buf export "https://github.com/yadgarhq/proto.git#tag=${PIN}" \
+            "${ARGS[@]}" -o proto
+
+      # ONE SIGNED API COMMIT of `PROTO_VERSION` and `proto/**`, a deleted file
+      # as a null tree entry, through `repin_publish.publish` on the proto lane.
+      - name: publish the proto bump as one signed commit and one pull request
+        if: steps.proposed.outputs.proceed == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          DIR: ${{ steps.where.outputs.dir }}
+          BRANCH: ${{ steps.plan.outputs.branch }}
+          TITLE: ${{ steps.plan.outputs.title }}
+        run: |
+          set -euo pipefail
+          parent=$(git rev-parse HEAD)
+          python3 -E -s "$DIR/proto_repin.py" publish "$BRANCH" "$TITLE" \
+            "$RUNNER_TEMP/proto_body.md" "$parent"
