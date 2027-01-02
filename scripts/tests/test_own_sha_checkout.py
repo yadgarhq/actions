@@ -75,7 +75,7 @@ AFTER_FAILURE = ("always()", "failure()", "!cancelled()")
 EXPECTED_SITES = {
     "ci-pr.yaml": 14,
     "ci-release.yaml": 4,
-    "repin.yaml": 1,
+    "repin.yaml": 2,
     "seed-declaration.yaml": 1,
 }
 
