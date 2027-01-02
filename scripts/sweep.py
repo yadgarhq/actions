@@ -83,6 +83,14 @@ update-branched (ADR-0693 stands there; ADR-1119 sanctions it for bot pull
 requests only): its one commit is what K2 proves. Never through
 `fan_out.one`, which no-ops on a behind pull request whose config is unchanged.
 
+A CLASS HOOK CHANGE (C5, yaadgaar 1563). An adoption pull request that adds or
+removes a class hook is not rev-only, so C2 refuses it. It gets one more
+chance: its `.pre-commit-config.yaml` must equal, byte for byte,
+`fan_out.render` of the base's file for the repository's class at the tag the
+title names, read by this sweeper from the classes.json at that tag's commit.
+The one-file test (C1), P1-P7, K1-K4, the tag and soak (T1-T5), up-to-date and
+CI still apply. A hand edit, another class or another tag's class is refused.
+
 THE MERGE IS A SQUASH that sends the head sha, the title and the body itself.
 The body carries no Conventional Commits bullet (P7), so the consumer's
 `version` job cuts no release for it. A merge GitHub refuses (405, 409, 422) is
@@ -442,6 +450,7 @@ def check_repo(meta, owner, classes):
     found = fan_out.class_of([t for t in topics if isinstance(t, str)], classes["topic_prefix"])
     need(len(found) == 1, f"R3: {len(found)} class topics, need exactly one")
     need(found[0] in classes["classes"], f"R3: no class `{found[0]}` in classes.json")
+    return found[0]
 
 
 def check_pr(pr, meta, owner):
@@ -519,12 +528,29 @@ def parse_time(value):
         raise Skip(f"unexpected API shape: {value!r} is not a UTC time") from None
 
 
-def check_diff(base_text, head_text, changed, frm, to):
-    """C2-C4 over the config at the base (tip or merge base) and at the head."""
+def check_diff(base_text, head_text, changed, frm, to, hooks_at_tag=None):
+    """C1-C4 over the config at the base (tip or merge base) and at the head.
+
+    A diff outside the rev-only class gets ONE more chance (C5, yaadgaar 1563):
+    `check_rendered`, when `hooks_at_tag` is given. Its refusal keeps the rev-only
+    arm's code (C1 or C2) first, so nothing refused before reads differently."""
     try:
-        before, after = config_only.classify(base_text, head_text)
+        if changed.get("additions") != 1 or changed.get("deletions") != 1:
+            first = (f"C1: the patch adds {changed.get('additions')} and deletes "
+                     f"{changed.get('deletions')} lines, not one of each.")
+        else:
+            first = None
+            before, after = config_only.classify(base_text, head_text)
     except config_only.NotConfigOnly as exc:
-        raise Skip(f"C2: {exc}") from None
+        first = f"C2: {exc}"
+    if first is not None:
+        if hooks_at_tag is None:
+            raise Skip(first)
+        try:
+            check_rendered(base_text, head_text, frm, to, hooks_at_tag)
+        except Skip as why:
+            raise Skip(f"{first}; and not the class at {to} rendered: {why}") from None
+        return
     need((before, after) == (frm, to), f"P6: the title says {frm} -> {to}, the diff {before} -> {after}")
     try:
         ci_verdict.parsed_agrees(base_text, head_text, before, after)
@@ -534,8 +560,47 @@ def check_diff(base_text, head_text, changed, frm, to):
          "C1: the compare patch is not exactly the rev line")
 
 
-def check_tag(api, owner, to, soak_hours, now):
-    """T1-T5. Returns the commit the tag names."""
+def check_rendered(base_text, head_text, frm, to, hooks_at_tag):
+    """C5 (yaadgaar 1563): the head's config is, byte for byte, what
+    `fan_out.render` makes of the base's config for the repository's class
+    at `to`, read from the classes.json the tag carries. C1's one-file check,
+    P1-P2 (the App, `actions-adopt`), the tag, soak, up-to-date and CI checks
+    all still run; only C2-C4's rev-only shape is replaced by this proof."""
+    try:
+        need(fan_out.current_rev(base_text) == frm,
+             f"P6: the title says from {frm}, the base is at another rev")
+        need(fan_out.semver(to) > fan_out.semver(frm), f"C5: {frm} -> {to} does not move forward")
+        hooks = hooks_at_tag()
+        expected = fan_out.render(base_text, hooks, to)
+        # What `render` wrote must parse back to exactly the class: an option
+        # key or value classes.json did not check cannot smuggle lines in.
+        back = [(u.id, u.opts) for u in fan_out.parse(expected).units]
+    except Refusal as exc:
+        raise Skip(f"C5: {exc}") from None
+    need(back == hooks, f"C5: the class at {to} does not render back to itself")
+    need(head_text == expected, f"C5: the head is not the class at {to} rendered on the base")
+
+
+def class_hooks_at_tag(api, owner, name, cls, to):
+    """`fan_out.expected_hooks` for `name` of class `cls`, from classes.json at
+    the commit tag `to` names. Read only when the C5 arm is tried."""
+    def hooks():
+        sha = tag_commit(api, owner, to)
+        got = api.get(f"repos/{owner}/{ACTIONS}/contents/classes.json?ref={sha}")
+        content = dig(got, "content")
+        need(dig(got, "type") == "file" and dig(got, "encoding") == "base64"
+             and isinstance(content, str), f"C5: no classes.json file at {to}")
+        try:
+            text = base64.b64decode(content).decode("utf-8")
+            loaded = fan_out.load_classes(text)
+        except (ValueError, UnicodeDecodeError, KeyError, AttributeError, TypeError) as exc:
+            raise Skip(f"C5: classes.json at {to} is not readable: {type(exc).__name__}") from None
+        return fan_out.expected_hooks(loaded, cls, name)
+    return hooks
+
+
+def tag_commit(api, owner, to):
+    """T1-T2: the commit the tag names."""
     need(bool(fan_out.TAG.fullmatch(to)), "T1: not a plain vX.Y.Z")
     ref = api.get(f"repos/{owner}/{ACTIONS}/git/ref/tags/{to}")
     kind, sha = dig(ref, "object", "type"), dig(ref, "object", "sha")
@@ -544,6 +609,12 @@ def check_tag(api, owner, to, soak_hours, now):
         kind, sha = dig(tag, "object", "type"), dig(tag, "object", "sha")
     need(kind == "commit" and isinstance(sha, str) and bool(SHA.fullmatch(sha)),
          f"T2: {to} does not name a commit")
+    return sha
+
+
+def check_tag(api, owner, to, soak_hours, now):
+    """T1-T5. Returns the commit the tag names."""
+    sha = tag_commit(api, owner, to)
     on_main(api, owner, sha, f"T3: {to} is not on actions main")
     pulls = api.get(f"repos/{owner}/{ACTIONS}/commits/{sha}/pulls")
     merged = [p for p in as_list(pulls, "the tag commit's pull requests") if dig(p, "merged_at")]
@@ -733,10 +804,11 @@ def evaluate(api, owner, name, n, classes, now):
     """The verdict for pull request `n` of `owner/name`, or a Skip. Never writes."""
     sweep = classes["sweep"]
     meta = api.get(f"repos/{owner}/{name}")
-    check_repo(meta, owner, classes)
+    cls = check_repo(meta, owner, classes)
     pr = api.get(f"repos/{owner}/{name}/pulls/{int(n)}")
     need(dig(pr, "number") == n, "unexpected API shape: another pull request")
     frm, to = check_pr(pr, meta, owner)
+    hooks_at_tag = class_hooks_at_tag(api, owner, name, cls, to)
     head = dig(pr, "head", "sha")
     need(isinstance(head, str) and bool(SHA.fullmatch(head)), "unexpected API shape: head sha")
     check_reviews(api.get(f"repos/{owner}/{name}/pulls/{n}/reviews?per_page={PAGE}"),
@@ -756,7 +828,7 @@ def evaluate(api, owner, name, n, classes, now):
          and isinstance(commits, list) and len(commits) == 1 and dig(commits, 0, "sha") == head,
          "C1: the head is not exactly one commit ahead")
     try:
-        changed, merge_base = ci_verdict.compared_file(compare)
+        changed, merge_base = ci_verdict.compared_file(compare, one_line=False)
     except ci_verdict.Refused as exc:
         raise Skip(f"C1: {exc}") from None
     head_text = ci_verdict_text(fetch, repo, head)
@@ -764,7 +836,7 @@ def evaluate(api, owner, name, n, classes, now):
     status, behind = dig(compare, "status"), dig(compare, "behind_by")
     if status == "ahead" and behind == 0:
         need(merge_base == tip, "U1: the merge base is not the base tip")
-        check_diff(ci_verdict_text(fetch, repo, tip), head_text, changed, frm, to)
+        check_diff(ci_verdict_text(fetch, repo, tip), head_text, changed, frm, to, hooks_at_tag)
         check_tag(api, owner, to, sweep["soak_hours"], now)
         lost = None
         try:
@@ -779,7 +851,7 @@ def evaluate(api, owner, name, n, classes, now):
     need(status == "diverged" and is_int(behind) and behind > 0, f"U1: compare status {status!r}")
     # BEHIND: a refresh, never a merge. The base must not have touched the file.
     base_text = ci_verdict_text(fetch, repo, merge_base)
-    check_diff(base_text, head_text, changed, frm, to)
+    check_diff(base_text, head_text, changed, frm, to, hooks_at_tag)
     need(ci_verdict_text(fetch, repo, tip) == base_text,
          f"behind, and the base changed {config_only.CONFIG}: the fan-out regenerates it")
     check_tag(api, owner, to, sweep["soak_hours"], now)
