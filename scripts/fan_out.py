@@ -837,9 +837,11 @@ def run(client, owner, tag, classes, live, manifest_text=None):
             row["status"] = "exempt"
             continue
         names = class_of(meta["topics"], classes["topic_prefix"])
-        if not names:
+        if not names and meta["name"] not in classes.get("private_consumers", {}):
             # YAADGAAR 1564. A consumer is found by its class topic (ADR-0982);
             # with none it is not a consumer. Skipped with a notice, not an error.
+            # A `private_consumers` entry says it IS one, so it falls through to
+            # the error below (review of actions#319).
             row.update(status="unclassified", note="no class topic, so not a consumer (ADR-0982)")
             continue
         if len(names) != 1:
@@ -1145,8 +1147,14 @@ def outcomes(rows, owner):
 def notices(rows, owner):
     """One `::notice::` per skipped repository (yaadgaar 1564). The note is
     this script's own text, never consumer text."""
-    return [f"::notice::{annotation(owner + '/' + r['repo'] + ': skipped: ' + r['note'])}"
-            for r in rows if r["status"] in SKIPPED]
+    lines = []
+    for r in rows:
+        if r["status"] in SKIPPED:
+            text = annotation(f"{owner}/{r['repo']}: skipped: {r['note']}")
+            while "::" in text:  # `annotation` leaves `::` behind in `:::`
+                text = text.replace("::", ": :")
+            lines.append("::notice::" + text)
+    return lines
 
 
 def output(key, value):

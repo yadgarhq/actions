@@ -643,6 +643,26 @@ def test_a_repository_with_no_class_topic_is_skipped_and_the_run_stays_green():
     assert not [r for r in gh.reads if r[0] == "stray"]
 
 
+def test_an_attested_private_consumer_that_loses_its_class_topic_still_reddens_the_run():
+    # Review of actions#319: a `private_consumers` entry is a reviewed claim
+    # that the repository IS a consumer, so no topic there is drift, not a skip.
+    repos = estate()
+    repos["secret"] = {"topics": [], "private": True, "branches": {}, "commits": {}}
+    classes = json.loads(json.dumps(CLASSES))
+    classes["private_consumers"]["secret"] = {"rev": "v1.35.0"}
+    rows, code = fan_out.run(Fake(repos, forbid_writes=True), "yadgarhq", "v1.35.0",
+                             classes, live=False)
+    assert by_repo(rows)["secret"]["status"] == "error"
+    assert code == 1
+
+
+def test_a_notice_carries_no_workflow_command_even_from_a_triple_colon():
+    rows = [{"repo": "x:::y", "status": "empty", "note": "a:::b"}]
+    (line,) = fan_out.notices(rows, "yadgarhq")
+    assert line.startswith("::notice::")
+    assert "::" not in line[len("::notice::"):]
+
+
 class EmptyRepo(Fake):
     """`empty` answers as GitHub does for a repository with no commits."""
 
