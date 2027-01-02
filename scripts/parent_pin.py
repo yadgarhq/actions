@@ -116,6 +116,17 @@ class Refusal(Exception):
     """A parent chart this will not rewrite, named rather than silently skipped."""
 
 
+class NotADependency(Refusal):
+    """The chart's `dependencies:` block was read in full and lacks this module.
+
+    A SUBCLASS, SO EVERY EXISTING `except Refusal` KEEPS REFUSING. It is raised
+    in exactly one place, after `entries()` has parsed the whole block, so a chart
+    with no block, an empty block or a shape this does not understand is still a
+    plain `Refusal` (yaadgaar 1552). The release path reads this class, and only
+    this class, as "the parent does not carry the module yet".
+    """
+
+
 def triple(version):
     """`(major, minor, patch)` for a plain `X.Y.Z`, else None.
 
@@ -287,7 +298,7 @@ def pin(text, module, offered):
 
     matching = [entry for entry in found if entry.name == module]
     if not matching:
-        raise Refusal(
+        raise NotADependency(
             f"{module!r} is not in `dependencies:`, which holds "
             f"{', '.join(repr(entry.name) for entry in found)}. This rewrites a "
             "pin that exists; it does not add one. A module the parent has never "

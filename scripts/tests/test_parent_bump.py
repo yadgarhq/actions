@@ -898,10 +898,40 @@ def test_a_downgrade_is_refused_and_nothing_is_written():
     assert api.puts == [] and api.refs == []
 
 
-def test_a_module_the_parent_does_not_declare_is_refused():
+def test_a_module_the_parent_does_not_declare_is_skipped_with_a_notice(capsys):
+    """Yaadgaar 1552: recall v0.3.1 and v0.3.2 ended red on this and nothing else.
+
+    A module that is not yet a parent dependency has nothing to pin. The job ends
+    green, says so on the run, and writes nothing to the parent.
+    """
     api = Api()
+    assert bump(api, module="telemetry", version="0.1.0") == 0
+    out = capsys.readouterr().out
+    assert "::notice::" in out and "telemetry" in out
+    assert "not in `dependencies:`" in out
+    assert api.puts == [] and api.refs == [] and api.patches == []
+
+
+def test_a_skip_for_a_missing_module_never_hides_a_failing_pin():
+    """The skip is the absent-module case ONLY: a real dependency still fails."""
+    api = Api()
+    text = refused(api, module="gateway", version="0.9.9")
+    assert "OLDER" in text
+    assert api.puts == []
+
+
+def test_a_parent_with_no_dependencies_block_still_fails_the_job():
+    """Nothing inspected is never green: no block is not "module absent"."""
+    api = Api(main=HEAD, published=HEAD)
     text = refused(api, module="telemetry", version="0.1.0")
-    assert "not in `dependencies:`" in text
+    assert "no top-level `dependencies:`" in text
+    assert api.puts == []
+
+
+def test_a_parent_with_an_empty_dependencies_block_still_fails_the_job():
+    api = Api(main=HEAD + "dependencies: []\n", published=HEAD)
+    text = refused(api, module="telemetry", version="0.1.0")
+    assert "no module" in text
     assert api.puts == []
 
 
