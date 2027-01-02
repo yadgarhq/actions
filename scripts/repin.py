@@ -612,11 +612,52 @@ def do_plan(tags_dir, plan_path, body_path):
     output(
         stale="true",
         branch=head,
-        crates=" ".join(f"-p {b.dep.name}" for b in as_json_order(bumps)),
+        crates=" ".join(
+            update_specs(
+                [b.dep.name for b in as_json_order(bumps)],
+                read("Cargo.lock") if os.path.isfile("Cargo.lock") else None,
+            )
+        ),
         title=title(bumps),
     )
     summary(f"### Re-pin\n\n{len(bumps)} pin(s) behind. Head branch `{head}`.\n\n{table}")
     return 0
+
+
+def update_specs(names, lock_text):
+    """The `cargo update` arguments that name every locked copy of each crate.
+
+    TWO COPIES OF ONE CRATE ARE NORMAL HERE, AND A BARE NAME CANNOT REACH THEM
+    (yaadgaar 1559). A consumer pins dial at one tag while another in-org crate
+    it depends on pins an older one, so Cargo.lock holds both, and
+    `cargo update -p yadgar-dial` refuses with `specification yadgar-dial is
+    ambiguous`. That refusal reddened every daily run in wiki and memory from
+    2026-12-28 on, and no pull request opened. `name@version` does not help:
+    every copy carries crate version 0.1.0, because a tag does not move it.
+
+    So a crate held more than once is named once PER COPY, by the spec Cargo
+    itself prints for the ambiguity: the lock's `source` without its `#<commit>`
+    fragment, then `#name@version`. Naming every copy is what lets Cargo move
+    each one as far as the manifests that hold it allow; a copy another crate
+    still pins stays, and that is the producer's pin to move, not this job's.
+    A crate held once keeps its bare name, and with no lockfile there is
+    nothing to disambiguate.
+    """
+    locked = {}
+    if lock_text is not None:
+        for package in tomllib.loads(lock_text).get("package", []):
+            locked.setdefault(package.get("name"), []).append(package)
+    specs = []
+    for name in names:
+        copies = locked.get(name, [])
+        if len(copies) < 2:
+            specs += ["-p", name]
+            continue
+        for package in copies:
+            source = (package.get("source") or "").split("#", 1)[0]
+            ident = f"{name}@{package['version']}"
+            specs += ["-p", f"{source}#{ident}" if source else ident]
+    return specs
 
 
 def as_json_order(bumps):
