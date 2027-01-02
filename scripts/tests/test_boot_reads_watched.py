@@ -799,13 +799,26 @@ CARGO_CACHE = CARGO_SERVE_TLS + (
     'yadgar-cache = { git = "https://github.com/yadgarhq/cache.git", tag = "v0.0.5" }\n'
 )
 
+# tag's `src/cache.rs` wrapper (yaadgaar 1544): `crate::cache::Config` holds the
+# library's `ValkeyConfig` and its `watched_files` delegates to the library's.
+# The fold calls the WRAPPER's method, so the gate follows one hop: a local type
+# with an `impl` in a production file that also calls `ValkeyConfig::watched_files`.
+CACHE_WRAPPER = (
+    "pub struct Config { valkey: Option<ValkeyConfig> }\n"
+    "impl Config {\n"
+    "    pub fn watched_files(&self) -> Vec<&Path> {\n"
+    "        self.valkey.as_ref().map(ValkeyConfig::watched_files).unwrap_or_default()\n"
+    "    }\n"
+    "}\n"
+)
+
 # tag's `src/cache.rs` import: braced, from the crate root, across lines.
 CACHE_IMPORT = (
     "use yadgar_cache::{\n"
     "    Bound, Cache, CacheSettings, ConfigError, Epoch, Key, KeyBuilder, Kind, Lookup, Namespace,\n"
     "    ValkeyConfig,\n"
     "};\n"
-)
+) + CACHE_WRAPPER
 
 
 def cache_tree(
@@ -928,7 +941,7 @@ def test_a_cache_declaration_without_an_import_is_refused(tmp_path):
 
 
 def test_a_plain_cache_import_is_evidence(tmp_path):
-    run_result = run(cache_tree(tmp_path, cache="use yadgar_cache::ValkeyConfig;\n"))
+    run_result = run(cache_tree(tmp_path, cache="use yadgar_cache::ValkeyConfig;\n" + CACHE_WRAPPER))
     assert run_result.returncode == 0, run_result.stderr
 
 
@@ -1798,3 +1811,168 @@ def test_a_read_written_inside_a_comment_is_not_a_read(tmp_path):
     )
     assert run_result.returncode == 1
     assert "JUDGED 0 READS" in run_result.stderr
+
+
+# --------------------------------------------------------------------------
+# yaadgaar 1544: the fold is bound to the DECLARED key, and nested `use` groups
+# are not import evidence for the wrong path.
+#
+# Four keys share the accessor name `watched_files`, so "some `.watched_files()`
+# call exists" (the gate before this change) let a tree declare one key and fold
+# only another library's accessor. The rule (ADR-1804, a TIGHTENING per
+# ADR-1898):
+#   * MODULE key (`yadgar_cache::tls`): the fold calls `tls::watched_files`,
+#     bare or spelled from the crate (`yadgar_cache::tls::watched_files`). A
+#     deeper path (`other::tls::watched_files`, `crate::tls::..`) is refused.
+#   * TYPE key (`..::PoolConfig`): the fold calls `PoolConfig::watched_files`, or
+#     `.watched_files()` on a binding the watch-set files type as `PoolConfig`
+#     (a parameter, field or `let`), or on a binding typed as a LOCAL WRAPPER:
+#     a type with an `impl` in production source that also calls
+#     `PoolConfig::watched_files` (tag's `crate::cache::Config`).
+# --------------------------------------------------------------------------
+
+FOLD_POOL = (
+    "pub fn with_pool(inputs: Inputs, pool: &PoolConfig) -> Inputs {\n"
+    "    pool.watched_files()\n"
+    "        .into_iter()\n"
+    "        .fold(inputs, |inputs, path| inputs.also(path))\n"
+    "}\n"
+)
+
+FOLD_CREDENTIAL = (
+    "pub fn with_credential(inputs: Inputs, credential: &CredentialSource) -> Inputs {\n"
+    "    credential.watched_files()\n"
+    "        .into_iter()\n"
+    "        .fold(inputs, |inputs, path| inputs.also(path))\n"
+    "}\n"
+)
+
+
+def test_a_tls_declaration_folding_only_another_keys_accessor_is_refused(tmp_path):
+    rotate = ROTATE_LIBRARY + "\n" + CACHE_TLS_MARKER + FOLD_POOL
+    run_result = run(cache_tls_tree(tmp_path, rotate=rotate))
+    assert run_result.returncode == 1
+    assert "yadgar_cache::tls" in run_result.stderr
+    assert "tls::watched_files" in run_result.stderr
+
+
+def test_a_tls_declaration_folding_a_deeper_tls_module_is_refused(tmp_path):
+    for call in ("other::tls::watched_files(ca, pair)", "crate::tls::watched_files(ca, pair)"):
+        rotate = (
+            ROTATE_LIBRARY + "\n" + CACHE_TLS_MARKER
+            + f"pub fn f(i: Inputs) -> Inputs {{ {call}.into_iter().fold(i, |i, p| i.also(p)) }}\n"
+        )
+        run_result = run(cache_tls_tree(tmp_path, rotate=rotate))
+        assert run_result.returncode == 1, call
+        assert "tls::watched_files" in run_result.stderr
+
+
+def test_a_tls_declaration_folding_through_the_crate_path_passes(tmp_path):
+    for call in ("yadgar_cache::tls::watched_files(ca, pair)", "::yadgar_cache::tls::watched_files(ca, pair)"):
+        rotate = (
+            ROTATE_LIBRARY + "\n" + CACHE_TLS_MARKER
+            + f"pub fn f(i: Inputs) -> Inputs {{ {call}.into_iter().fold(i, |i, p| i.also(p)) }}\n"
+        )
+        run_result = run(cache_tls_tree(tmp_path, rotate=rotate))
+        assert run_result.returncode == 0, (call, run_result.stderr)
+
+
+def test_a_tls_declaration_imported_under_another_name_is_refused(tmp_path):
+    run_result = run(cache_tls_tree(tmp_path, limit="use yadgar_cache::tls as t;\n"))
+    assert run_result.returncode == 1
+    assert "imports `tls` from `yadgar_cache`" in run_result.stderr
+
+
+def test_a_nested_group_import_of_the_wrong_module_is_not_tls_evidence(tmp_path):
+    run_result = run(cache_tls_tree(tmp_path, limit="use yadgar_cache::{other::tls};\n"))
+    assert run_result.returncode == 1
+    assert "imports `tls` from `yadgar_cache`" in run_result.stderr
+
+
+def test_a_braced_tls_import_still_is_evidence(tmp_path):
+    for limit in ("use yadgar_cache::{tls, Other};\n", "use yadgar_cache::{Other, tls::{self}};\n"):
+        run_result = run(cache_tls_tree(tmp_path, limit=limit))
+        assert run_result.returncode == 0, (limit, run_result.stderr)
+
+
+def test_a_nested_group_import_of_the_wrong_module_is_not_store_evidence(tmp_path):
+    run_result = run(
+        store_tree(
+            tmp_path,
+            store="use yadgar_store::credentials::CredentialSource;\n"
+            "use yadgar_store::{other::pool::PoolConfig};\n",
+        )
+    )
+    assert run_result.returncode == 1
+    assert "imports `PoolConfig` from `yadgar_store::pool`" in run_result.stderr
+
+
+def test_a_nested_group_import_of_the_wrong_module_is_not_cache_evidence(tmp_path):
+    run_result = run(cache_tree(tmp_path, cache="use yadgar_cache::{other::ValkeyConfig};\n" + CACHE_WRAPPER))
+    assert run_result.returncode == 1
+    assert "imports `ValkeyConfig` from `yadgar_cache`" in run_result.stderr
+
+
+def test_a_pool_declaration_folding_only_the_credential_accessor_is_refused(tmp_path):
+    rotate = ROTATE_LIBRARY + "\n" + STORE_MARKERS.splitlines(True)[1] + FOLD_CREDENTIAL
+    run_result = run(store_tree(tmp_path, rotate=rotate))
+    assert run_result.returncode == 1
+    assert "PoolConfig" in run_result.stderr
+    assert "watched_files" in run_result.stderr
+
+
+def test_a_credential_declaration_folding_only_the_pool_accessor_is_refused(tmp_path):
+    rotate = ROTATE_LIBRARY + "\n" + STORE_MARKERS.splitlines(True)[0] + FOLD_POOL
+    run_result = run(store_tree(tmp_path, rotate=rotate))
+    assert run_result.returncode == 1
+    assert "CredentialSource" in run_result.stderr
+
+
+def test_a_cache_declaration_folding_only_the_pool_accessor_is_refused(tmp_path):
+    rotate = ROTATE_LIBRARY + "\n" + CACHE_MARKER + FOLD_POOL
+    run_result = run(cache_tree(tmp_path, rotate=rotate))
+    assert run_result.returncode == 1
+    assert "ValkeyConfig" in run_result.stderr
+
+
+def test_a_cache_wrapper_that_does_not_delegate_is_refused(tmp_path):
+    wrapper = CACHE_WRAPPER.replace("ValkeyConfig::watched_files", "Vec::new")
+    run_result = run(cache_tree(tmp_path, cache=CACHE_IMPORT.replace(CACHE_WRAPPER, wrapper)))
+    assert run_result.returncode == 1
+    assert "ValkeyConfig" in run_result.stderr
+
+
+def test_a_type_path_call_is_a_fold_for_its_key(tmp_path):
+    fold = (
+        "pub fn f(inputs: Inputs, pools: Vec<&PoolConfig>) -> Inputs {\n"
+        "    pools.into_iter().flat_map(PoolConfig::watched_files)\n"
+        "        .fold(inputs, |inputs, path| inputs.also(path))\n"
+        "}\n"
+    )
+    rotate = ROTATE_LIBRARY + "\n" + STORE_MARKERS.splitlines(True)[1] + fold
+    run_result = run(store_tree(tmp_path, rotate=rotate, store="use yadgar_store::pool::PoolConfig;\n"))
+    assert run_result.returncode == 0, run_result.stderr
+
+
+def test_a_let_bound_value_of_the_declared_type_is_a_fold_receiver(tmp_path):
+    fold = (
+        "pub fn f(inputs: Inputs) -> Inputs {\n"
+        "    let pool = PoolConfig::from_env();\n"
+        "    pool.watched_files().into_iter().fold(inputs, |i, p| i.also(p))\n"
+        "}\n"
+    )
+    rotate = ROTATE_LIBRARY + "\n" + STORE_MARKERS.splitlines(True)[1] + fold
+    run_result = run(store_tree(tmp_path, rotate=rotate, store="use yadgar_store::pool::PoolConfig;\n"))
+    assert run_result.returncode == 0, run_result.stderr
+
+
+def test_a_field_receiver_typed_as_the_declared_type_is_a_fold_receiver(tmp_path):
+    fold = (
+        "pub fn f(inputs: Inputs, state: &State) -> Inputs {\n"
+        "    state.pool.watched_files().into_iter().fold(inputs, |i, p| i.also(p))\n"
+        "}\n"
+        "pub struct State {\n    pool: PoolConfig,\n}\n"
+    )
+    rotate = ROTATE_LIBRARY + "\n" + STORE_MARKERS.splitlines(True)[1] + fold
+    run_result = run(store_tree(tmp_path, rotate=rotate, store="use yadgar_store::pool::PoolConfig;\n"))
+    assert run_result.returncode == 0, run_result.stderr

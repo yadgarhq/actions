@@ -1041,15 +1041,16 @@ def local_material_impls(files: list[Path]) -> dict[str, tuple[Path, int]]:
 
 def import_problem(declared: str, files: list[Path]) -> str | None:
     """Why the source does not show that `declared`'s last segment IS the
-    library's type, or None. Positive evidence: a production `use` of it out of
-    the declared module, plain or inside a brace group. Refused outright: any
-    production `as <Name>` alias, which could hand the name to a local type."""
+    library's type, or None. Positive evidence: a production `use` whose
+    flattened path (`_use_paths`, so a brace group is expanded and a nested group
+    is followed) is the declared path, or reaches into it (`use yadgar_cache::
+    tls::check;`). `use yadgar_cache::{other::tls}` flattens to `yadgar_cache::
+    other::tls` and is NOT evidence (yaadgaar 1544). A rename of the declared
+    path (`use yadgar_cache::tls as t;`) is no evidence either: the fold calls
+    the name. Refused outright: any production `as <Name>` alias, which could
+    hand the name to a local type."""
     module, name = declared.rsplit("::", 1)
-    module_re = r"\s*::\s*".join(re.escape(part) for part in module.split("::"))
-    use_re = re.compile(
-        r"\buse\s+(?:::\s*)?" + module_re + r"\s*::\s*"
-        r"(?:" + re.escape(name) + r"\b|\{[^}]*\b" + re.escape(name) + r"\b[^}]*\})"
-    )
+    key = tuple(declared.split("::"))
     alias_re = re.compile(r"\bas\s+" + re.escape(name) + r"\b")
     imported = False
     for path in files:
@@ -1059,7 +1060,13 @@ def import_problem(declared: str, files: list[Path]) -> str | None:
                 f"{path}:{line_of(text, m.start())} aliases something `as {name}`, so "
                 f"`{name}` in this tree need not be the library's type."
             )
-        imported = imported or bool(use_re.search(text))
+        for statement in USE_STATEMENT.finditer(text):
+            for used, alias in _use_paths(statement.group(1)):
+                if used[: len(key)] != key:
+                    continue
+                if used == key and alias not in (None, name):
+                    continue
+                imported = True
     if not imported:
         return (
             f"no production source file imports `{name}` from `{module}` (`use "
@@ -1069,17 +1076,94 @@ def import_problem(declared: str, files: list[Path]) -> str | None:
     return None
 
 
-def fold_problems(accessor: str) -> list[str]:
-    """Why the watch-set files do not fold a PATHS library's files in, or [].
-    Production code only: strings and comments blanked, `#[cfg(test)]` spans
-    emptied, the same view Side A and Side B already use."""
+# YAADGAAR 1544. Four PATHS keys share the accessor name `watched_files`, so a
+# call of that name proves nothing about WHICH library's paths it folds. The fold
+# is bound to the declared key (ADR-1804: recogniser chosen; a TIGHTENING,
+# ADR-1898 -- it only ever refuses more):
+#
+#   * MODULE key (last segment lower-case, `yadgar_cache::tls`): the fold calls
+#     `tls::watched_files`, alone or spelled from the crate
+#     (`yadgar_cache::tls::watched_files`, `::yadgar_cache::tls::..`). A longer
+#     qualifier (`other::tls::..`, `crate::tls::..`) names another module.
+#   * TYPE key (`yadgar_store::pool::PoolConfig`): the fold calls
+#     `PoolConfig::watched_files` (alone or qualified by the key's own module),
+#     or `.watched_files()` on a receiver the watch-set files declare as
+#     `PoolConfig` (a parameter or field `x: &PoolConfig`, or `let x =
+#     PoolConfig::..`), or on a receiver declared as a LOCAL WRAPPER: a type `W`
+#     with an `impl W` in production source that also calls
+#     `PoolConfig::watched_files` (tag's `crate::cache::Config` delegates to
+#     `ValkeyConfig::watched_files` in src/cache.rs). The wrapper is followed
+#     one hop and no further.
+#
+# RESIDUAL, regex-level: a receiver is matched by its last identifier, so a
+# shadowed or re-bound name of the right spelling is not told apart, and a
+# wrapper is recognised by the `impl W` and the delegating call sitting in the
+# same production file, not by the delegation being inside that `impl`.
+# The consumer's assembly test holds what this scan cannot.
+_TYPE_PREFIX = r"(?:&\s*(?:'[A-Za-z_][A-Za-z0-9_]*\s+)?(?:mut\s+)?)?(?:Option\s*<\s*&?\s*)?"
+
+
+def _key_call(key: str, accessor: str) -> re.Pattern[str]:
+    """The call form that names `key`'s accessor directly (no receiver type)."""
+    parts = key.split("::")
+    name = parts[-1]
+    qualifier = r"\s*::\s*".join(re.escape(p) for p in parts[:-1])
+    if name[:1].islower():
+        # Module key: the module is the last segment, the crate its first.
+        qualifier = re.escape(parts[0])
+    inner = rf"(?:(?:::\s*)?{qualifier}\s*::\s*)?"
+    return re.compile(
+        rf"(?<![A-Za-z0-9_:])(?:{inner})?{re.escape(name)}\s*::\s*{re.escape(accessor)}\b"
+    )
+
+
+def _receiver_types(code: str, receiver: str) -> set[str]:
+    """Type names `receiver` is declared with in `code`: `receiver: [&][mut]
+    [Option<]path::Type` or `let [mut] receiver = path::Type::..`."""
+    types = set()
+    r = re.escape(receiver)
+    for m in re.finditer(
+        rf"(?<![A-Za-z0-9_]){r}\s*:\s*{_TYPE_PREFIX}(?:{IDENT}\s*::\s*)*({IDENT})\b", code
+    ):
+        types.add(m.group(1))
+    for m in re.finditer(
+        rf"\blet\s+(?:mut\s+)?{r}\s*=\s*(?:{IDENT}\s*::\s*)*({IDENT})\s*::", code
+    ):
+        types.add(m.group(1))
+    return types
+
+
+def _is_wrapper(name: str, direct: re.Pattern[str], files: list[Path]) -> bool:
+    impl = re.compile(rf"\bimpl(?:\s*<[^>]*>)?\s+{re.escape(name)}\b")
+    for path in files:
+        text = production_code(path)
+        if impl.search(text) and direct.search(text):
+            return True
+    return False
+
+
+def fold_problems(declared: str, accessor: str, files: list[Path]) -> list[str]:
+    """Why the watch-set files do not fold the DECLARED PATHS library's files in,
+    or []. Production code only: strings and comments blanked, `#[cfg(test)]`
+    spans emptied, the same view Side A and Side B already use."""
     code = "\n".join(production_code(path) for path in rotate_files())
-    call = re.compile(r"(?:\.\s*|::\s*)" + re.escape(accessor) + r"\b")
+    name = declared.rsplit("::", 1)[1]
+    direct = _key_call(declared, accessor)
+    folded = bool(direct.search(code))
+    if not folded and not name[:1].islower():
+        for m in re.finditer(rf"({IDENT})\s*\.\s*{re.escape(accessor)}\b", code):
+            types = _receiver_types(code, m.group(1))
+            if name in types or any(_is_wrapper(t, direct, files) for t in types):
+                folded = True
+                break
     problems = []
-    if not call.search(code):
+    if not folded:
+        shape = f"`{name}::{accessor}`" if not name[:1].islower() else f"`{name}::{accessor}(..)`"
         problems.append(
-            f"no production code in {ROTATE_DESC} calls `{accessor}()`, so the "
-            "library's paths never reach the watch set."
+            f"no production code in {ROTATE_DESC} calls `{accessor}()` for `{name}` "
+            f"(ADR-0523: {shape}, or `.{accessor}()` on a value typed `{name}` or on a "
+            "local wrapper that delegates to it), so the library's paths never reach "
+            "the watch set. Another library's `watched_files` does not count."
         )
     if not ALSO_CALL.search(code):
         problems.append(
@@ -1108,7 +1192,7 @@ def library_problems(
         library = LIBRARY_MATERIALS[declared]
         material = declared.rsplit("::", 1)[1]
         if library.accessor is not None:
-            problems.extend(f"{where}: {why}" for why in fold_problems(library.accessor))
+            problems.extend(f"{where}: {why}" for why in fold_problems(declared, library.accessor, files))
         elif material not in names:
             problems.append(
                 f"{where}: `{material}` is not in the watch_set signature or an "
