@@ -983,3 +983,93 @@ def test_headings_strips_comments_through_pr_body(monkeypatch):
     so the next change to the stripper reaches both readers."""
     monkeypatch.setattr(pr_body, "strip_comments", lambda text: "## Sentinel\n")
     assert repin.headings("## What\n") == [("##", "Sentinel")]
+
+
+# --------------------------------------------------------------------------
+# the lockfile holds two revisions of one crate (yaadgaar 1559)
+# --------------------------------------------------------------------------
+
+# THE SHAPE `yadgarhq/wiki` HELD ON 2027-01-02, cut down: the consumer pins dial
+# at v0.3.1 and `yadgar-tag` (from the tag repository) pins it at v0.3.0, so
+# Cargo.lock holds two `yadgar-dial` stanzas. Both carry crate version 0.1.0 —
+# this estate does not move a crate's version with its tag — so `name@version`
+# is as ambiguous as the bare name, and only the source url tells them apart.
+TWO_DIAL_LOCK = """\
+version = 4
+
+[[package]]
+name = "yadgar-dial"
+version = "0.1.0"
+source = "git+https://github.com/yadgarhq/dial.git?tag=v0.2.5#4828e6988a786cc0fae3bbafefe6e3be1c544315"
+
+[[package]]
+name = "yadgar-dial"
+version = "0.1.0"
+source = "git+https://github.com/yadgarhq/dial.git?tag=v0.2.6#a1e875678b3889e438cce394d0a0d03f737cb284"
+
+[[package]]
+name = "yadgar-store"
+version = "0.1.0"
+source = "git+https://github.com/yadgarhq/store.git?tag=v0.2.9#c029ca05cbf0684141ee8b3ffc94a6762dace220"
+
+[[package]]
+name = "yadgar-iam-db"
+version = "0.1.0"
+"""
+
+
+def test_a_crate_held_once_is_named_by_its_bare_name():
+    assert repin.update_specs(["yadgar-store"], TWO_DIAL_LOCK) == ["-p", "yadgar-store"]
+
+
+def test_a_crate_held_twice_is_named_once_per_copy_by_its_full_source():
+    """`cargo update -p yadgar-dial` refuses `specification yadgar-dial is
+    ambiguous` here, and that refusal reddened every daily run in wiki and
+    memory. Each copy is named by the spec Cargo itself prints: the source url
+    without its commit fragment, then `#name@version`."""
+    assert repin.update_specs(["yadgar-dial"], TWO_DIAL_LOCK) == [
+        "-p",
+        "git+https://github.com/yadgarhq/dial.git?tag=v0.2.5#yadgar-dial@0.1.0",
+        "-p",
+        "git+https://github.com/yadgarhq/dial.git?tag=v0.2.6#yadgar-dial@0.1.0",
+    ]
+
+
+def test_no_lockfile_names_every_crate_by_its_bare_name():
+    assert repin.update_specs(["yadgar-dial", "yadgar-store"], None) == [
+        "-p",
+        "yadgar-dial",
+        "-p",
+        "yadgar-store",
+    ]
+
+
+def test_plan_names_every_copy_when_the_lock_holds_two_revisions(tmp_path):
+    tree = workspace(tmp_path)
+    (tree / "Cargo.lock").write_text(TWO_DIAL_LOCK)
+    tags = {**TAGS, "dial": ["v0.2.6", "v0.2.7"]}
+    out = tmp_path / "out.txt"
+    result = run(
+        "plan",
+        str(tags_dir(tmp_path, tags)),
+        str(tmp_path / "plan.json"),
+        str(tmp_path / "body.md"),
+        cwd=tree,
+        env={"GITHUB_OUTPUT": str(out), "GITHUB_REPOSITORY": "yadgarhq/wiki"},
+    )
+    assert result.returncode == 0, result.stderr
+    outputs = dict(l.split("=", 1) for l in out.read_text().splitlines())
+    words = outputs["crates"].split()
+    assert "yadgar-dial" not in words
+    assert words == [
+        "-p",
+        "git+https://github.com/yadgarhq/dial.git?tag=v0.2.5#yadgar-dial@0.1.0",
+        "-p",
+        "git+https://github.com/yadgarhq/dial.git?tag=v0.2.6#yadgar-dial@0.1.0",
+        "-p",
+        "yadgar-lifecycle",
+        "-p",
+        "yadgar-store",
+        "-p",
+        "yadgar-telemetry",
+    ]
