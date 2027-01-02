@@ -767,6 +767,56 @@ def scan_invocations(path: Path, text: str):
             )
 
 
+# YAADGAAR 1570 — A HOOK THAT LEAVES OUT THE `manual` STAGE LEAVES CI.
+# `ci-pr.yaml`'s precommit job runs `pre-commit run --all-files --hook-stage
+# manual`, the only place most repositories run their full suites (they moved
+# those hooks off the commit path with `stages: [manual]`). A hook with no
+# `stages` runs in every stage, so it runs there too. A hook whose `stages`, or
+# a `default_stages`, names stages WITHOUT `manual` never runs in CI, and its
+# tests stop running with nothing red. Only the repository's root config is
+# read: it is the one `ci / precommit` runs. Read line by line because this
+# hook is stdlib-only; both YAML list forms are handled.
+PRECOMMIT_CONFIG = ".pre-commit-config.yaml"
+STAGES_KEY = re.compile(r"^(?P<indent>[ \t]*)(?:-[ \t]+)?(?P<key>default_stages|stages)[ \t]*:[ \t]*(?P<value>[^#]*)")
+BLOCK_ITEM = re.compile(r"^(?P<indent>[ \t]*)-[ \t]+(?P<item>[^#\s]+)")
+
+
+def precommit_stage_findings(root: Path):
+    """Findings for every `stages`/`default_stages` in the root pre-commit
+    config that does not list `manual`."""
+    path = root / PRECOMMIT_CONFIG
+    if not path.is_file():
+        return []
+    lines = read(path).splitlines()
+    problems = []
+    for idx, line in enumerate(lines):
+        m = STAGES_KEY.match(line)
+        if not m:
+            continue
+        value = m.group("value").strip()
+        if value.startswith("["):
+            stages = [v.strip().strip("'\"") for v in value.strip("[]").split(",") if v.strip()]
+        elif value:
+            stages = [value.strip("'\"")]
+        else:
+            stages = []
+            key_indent = len(m.group("indent"))
+            for follow in lines[idx + 1:]:
+                item = BLOCK_ITEM.match(follow)
+                if not item or len(item.group("indent")) < key_indent:
+                    if follow.strip() and not follow.lstrip().startswith("#"):
+                        break
+                    continue
+                stages.append(item.group("item").strip("'\""))
+        if "manual" not in stages:
+            problems.append(
+                f"{PRECOMMIT_CONFIG}:{idx + 1}: `{m.group('key')}` is {stages} and leaves "
+                "out `manual`. `ci / precommit` runs `pre-commit run --all-files "
+                "--hook-stage manual`, so this hook never runs in CI (yaadgaar 1570)"
+            )
+    return problems
+
+
 def layer_one(root: Path):
     """Every way this scan can see a test being removed from the run.
 
@@ -866,6 +916,7 @@ def layer_one(root: Path):
                         f"{path.relative_to(root)}:{idx}: `addopts` narrows collection "
                         f"for every pytest run in this repository — `{line.strip()}`"
                     )
+    problems.extend(precommit_stage_findings(root))
     return problems, examined
 
 
