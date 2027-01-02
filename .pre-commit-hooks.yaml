@@ -801,14 +801,15 @@
 # DEFAULT-OK row exempts a key, and a missing or malformed list is red. Arms (b) and
 # (c) do not read the list.
 #
-# NOT IN ANY CLASS IN `classes.json`, ON PURPOSE, and adoption is PER CLASS. Fan-out
-# renders each repository's hooks from its class: an id a repository adds to its own
-# `.pre-commit-config.yaml` is dropped as `extra:` on the next release, and an override
-# cannot add a hook the class lacks. So each repository's baseline lands first, and
-# nothing checks it until its class names this id; then one change adds the id to the
-# class. Growth is judged only once the BASE references the hook, so that adopting
-# change may write each baseline whole. `scripts/tests/test_chart_required_defaults.py`
-# pins that no class names it yet.
+# ADOPTION IS PER CLASS. Fan-out renders each repository's hooks from its class: an
+# id a repository adds to its own `.pre-commit-config.yaml` is dropped as `extra:` on
+# the next release, and an override cannot add a hook the class lacks. So each
+# repository's baseline lands first, and nothing checks it until its class names this
+# id; then one change adds the id to the class. Growth is judged only once the BASE
+# references the hook, so that adopting change may write each baseline whole. The
+# `service` and `template` classes name it (yaadgaar 572: all 31 of their charts pass
+# at their main); `chart` and `rust-helm` wait on their class splits.
+# `scripts/tests/test_chart_required_defaults.py` pins which classes name it.
 #
 # `always_run` with `pass_filenames: false`, the `chart-baseline` reason: the subject
 # is every chart in the tree, and the ratchet reads history, not the touched file.
@@ -831,7 +832,7 @@
 # The hook's docstring carries the provenance model (what counts as values-derived).
 #
 # NOT IN ANY CLASS IN `classes.json`, ON PURPOSE, as `chart-required-defaults`
-# above: each chart repository's sweep (encode, or allowlist with a reason) lands
+# was before yaadgaar 572: each chart repository's sweep (encode, or allowlist with a reason) lands
 # first, then one change adds the id to the class.
 # `scripts/tests/test_chart_raw_prints.py` pins that no class names it yet.
 #

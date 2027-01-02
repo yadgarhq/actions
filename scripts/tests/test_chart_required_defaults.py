@@ -514,12 +514,18 @@ def test_the_hook_is_published_and_judges_the_whole_tree():
     assert hook["always_run"] is True and hook["pass_filenames"] is False
 
 
-def test_no_class_adopts_the_hook_yet():
-    # Merging the gate must not redden a consumer: adoption lands with each
-    # consumer's baseline, in that consumer's own pull request.
+def test_the_service_and_template_classes_adopt_the_hook():
+    # yaadgaar 572: every `service` consumer and both template repositories
+    # carry their baseline and pass at their main, so the two classes name the
+    # hook. The hook takes no keys: it judges each chart against its own
+    # `chart/ci/required-defaults-baseline.txt`. Fan-out moves it to each
+    # consumer with the next tag. The `chart` and `rust-helm` classes wait on
+    # their class splits (572, ruled 2026-11-07), so no other class names it.
     classes = json.loads((REPO / "classes.json").read_text())
-    for name, cls in classes["classes"].items():
-        assert HOOK_ID not in [h["id"] for h in cls["hooks"]], name
+    adopters = {name for name, cls in classes["classes"].items() if HOOK_ID in [h["id"] for h in cls["hooks"]]}
+    assert adopters == {"service", "template"}
+    for name in adopters:
+        assert {"id": HOOK_ID} in classes["classes"][name]["hooks"], name
 
 
 def test_the_hook_is_standard_library_only():

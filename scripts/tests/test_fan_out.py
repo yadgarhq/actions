@@ -5,8 +5,10 @@ THE ROUND TRIP IS THE FIRST CLAIM. `classes.json` is MEASURED data: each of the
 `FIXTURES` below, rendered from its class at its OWN current rev, must come back
 byte for byte. Where it does not, the difference is existing drift, and this
 file names each one exactly rather than skipping it: `DRIFT` lists the five
-repositories whose hook ORDER differs from their class, and the test asserts
-the rendered block differs from the fixture in that one way and no other.
+repositories whose hook ORDER differs from their class, and the seven `service`
+fixtures that predate the class adding `chart-required-defaults` (yaadgaar
+572), and the test asserts the rendered block differs from the fixture in
+exactly those ways and no other.
 
 THE FIXTURES ARE COPIES, NOT REPOSITORIES. Nothing here reaches GitHub: the
 fan-out runs against `Fake`, an in-memory client that records every write and
@@ -72,19 +74,30 @@ FIXTURES = {
     "yadgar": ("rust-app", "v1.20.1", "f3fd9a103b48f47ac8c58b0c8841dac63b6f0974"),
 }
 
-# THE MEASURED DRIFT, every entry an order difference and nothing else. A
-# repository leaving this list (its owner reordered it by hand) or joining it
-# (a class edit, or a renderer regression) turns the round trip red.
+# THE MEASURED DRIFT. A repository leaving this list (its owner reordered it
+# by hand) or joining it (a class edit, or a renderer regression) turns the
+# round trip red. Every entry is an order difference, except the one class
+# edit since the fixtures were fetched: yaadgaar 572 added
+# `chart-required-defaults` to `service`, so each `service` fixture (fetched
+# before it) renders with that hook added after `chart-network-policy`.
+ADOPTED_572 = "missing: chart-required-defaults"
 DRIFT = {
     "chart": ["order differs: helm-lint moves from after hadolint to after actionlint"],
+    "gateway": [ADOPTED_572],
+    "iam": [ADOPTED_572],
     "iam-db": [
+        ADOPTED_572,
         "order differs: complexity, cargo-clippy-complexity move from after "
-        "boot-reads-watched to after cargo-clippy"
+        "boot-reads-watched to after cargo-clippy",
     ],
+    "project": [ADOPTED_572],
     "project-db": [
+        ADOPTED_572,
         "order differs: complexity, cargo-clippy-complexity move from after "
-        "boot-reads-watched to after cargo-clippy"
+        "boot-reads-watched to after cargo-clippy",
     ],
+    "task": [ADOPTED_572],
+    "task-db": [ADOPTED_572],
     "store": [
         "order differs: no-compiled-in-defaults moves from after no-test-skips "
         "to after observe-coverage"
@@ -224,6 +237,24 @@ def test_a_rev_move_with_no_drift_changes_exactly_one_line(repo):
         for a, b in zip(text.splitlines(), rendered.splitlines(), strict=True)
         if a != b
     ]
+    assert changed == [(f"    rev: {FIXTURES[repo][1]}", "    rev: v1.35.0")]
+
+
+@pytest.mark.parametrize("repo", sorted(r for r in FIXTURES if ADOPTED_572 in DRIFT.get(r, [])))
+def test_the_572_adoption_adds_one_hook_line_after_chart_network_policy(repo):
+    # The adoption pull request fan-out opens moves the rev and adds exactly
+    # one hook line; every other line of the file stays. An order drift moves
+    # lines as well, so only the repositories whose one drift is 572 are diffed.
+    text = fixture(repo)
+    rendered = fan_out.render(text, hooks(repo), "v1.35.0")
+    assert actions_block(rendered)["hooks"][-2:] == [{"id": "chart-network-policy"}, {"id": "chart-required-defaults"}]
+    if DRIFT[repo] != [ADOPTED_572]:
+        return
+    old, new = text.splitlines(), rendered.splitlines()
+    at = new.index("      - id: chart-required-defaults")
+    assert new[at - 1] == "      - id: chart-network-policy"
+    rest = new[:at] + new[at + 1:]
+    changed = [(a, b) for a, b in zip(old, rest, strict=True) if a != b]
     assert changed == [(f"    rev: {FIXTURES[repo][1]}", "    rev: v1.35.0")]
 
 

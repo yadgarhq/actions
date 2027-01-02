@@ -140,7 +140,8 @@
         { "id": "boot-reads-watched" },
         { "id": "no-test-skips" },
         { "id": "chart-baseline" },
-        { "id": "chart-network-policy" }
+        { "id": "chart-network-policy" },
+        { "id": "chart-required-defaults" }
       ]
     },
     "template": {
@@ -162,7 +163,8 @@
         { "id": "boot-reads-watched" },
         { "id": "no-test-skips" },
         { "id": "chart-baseline" },
-        { "id": "chart-network-policy" }
+        { "id": "chart-network-policy" },
+        { "id": "chart-required-defaults" }
       ]
     }
   },
