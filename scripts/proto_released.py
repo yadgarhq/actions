@@ -11,7 +11,8 @@ whose `proto-repin-nudge` job dispatches `proto-released.yaml` here. That
 workflow runs this file twice:
 
     enumerate   every consumer: a live repository of the owner that holds
-                `PROTO_VERSION` and a `.github/workflows/repin.yaml` caller.
+                `PROTO_VERSION`, `PROTO_PATHS` and a
+                `.github/workflows/repin.yaml` caller.
     dispatch    `workflow_dispatch` of each consumer's `repin.yaml` caller at
                 its default branch. Its `proto` job opens `proto-pin/<tag>`.
 
@@ -52,11 +53,16 @@ import json
 import os
 import sys
 
+import fan_out
 from fan_out import NAME, TAG, Gh as FanOutGh, ineligible, q
 from repin import Refusal
 
 PROTO = "proto"
 VERSION_FILE = "PROTO_VERSION"
+# `repin.yaml`'s `proto` job acts only where both files exist, so a consumer
+# here is defined the same way: a dispatch to a repository without it would
+# run and do nothing.
+PATHS_FILE = "PROTO_PATHS"
 WORKFLOW = "repin.yaml"
 CALLER = f".github/workflows/{WORKFLOW}"
 MAX_CONSUMERS = 64  # repositories one run may dispatch
@@ -91,6 +97,10 @@ def discover(client, owner):
             continue
         if client.read_file(owner, name, VERSION_FILE, ref) is None:
             row["status"] = "not-a-consumer"
+            continue
+        if client.read_file(owner, name, PATHS_FILE, ref) is None:
+            row.update(status="not-a-consumer",
+                       note=f"holds {VERSION_FILE} but no {PATHS_FILE}, so its proto job does nothing")
             continue
         if client.read_file(owner, name, CALLER, ref) is None:
             row.update(status="no-caller",

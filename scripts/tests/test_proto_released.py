@@ -20,7 +20,9 @@ tighten (ADR-1898). So `ci-release.yaml` cannot find the consumers and mint for
 them; it can only name `actions`.
 
 Nothing here reaches GitHub: `Fake` is an in-memory client that records every
-call. The shipped shell of both workflows is EXECUTED against a `gh` stub.
+call. The shipped shell of both workflows is EXECUTED: the nudge against a `gh`
+stub, `proto-released.yaml`'s steps against a `python3` stub or the real
+script. The real `Gh.dispatch` call is checked with `subprocess.run` faked.
 
 Run: python3 -m pytest scripts/tests/ -q
 """
@@ -77,6 +79,9 @@ class Fake:
 
     def read_file(self, owner, repo, path, ref):
         self.reads.append((repo, path, ref))
+        branch = next((m.get("default_branch") for m in self.repos if m.get("name") == repo), None)
+        if ref != branch:
+            return None  # a file is only ever on the default branch here
         text = self.files.get((repo, path))
         return None if text is None else (text, "sha")
 
@@ -97,8 +102,16 @@ def estate():
         files[(name, "PROTO_VERSION")] = "v22.1.0\n"
     for name in ("adr", "seeder", "old", "copy"):
         files[(name, pr.CALLER)] = CALLER
-    files[("seeder", "PROTO_PATHS")] = "# after: project iam\nyadgar/seeder\n"
+    for name in ("adr", "lonely", "old", "copy"):
+        files[(name, pr.PATHS_FILE)] = "yadgar/x\n"
+    files[("seeder", pr.PATHS_FILE)] = "# after: project iam\nyadgar/seeder\n"
     return Fake(repos, files)
+
+
+def consumer(fake, name):
+    fake.repos.append(meta(name))
+    for path in ("PROTO_VERSION", pr.PATHS_FILE, pr.CALLER):
+        fake.files[(name, path)] = CALLER if path == pr.CALLER else "v1.0.0\n"
 
 
 # ---------------------------------------------------------------------------
@@ -149,9 +162,7 @@ def test_consumers_are_the_live_repositories_with_proto_version_and_a_caller():
 def test_a_new_repository_with_proto_version_is_found_with_no_code_change():
     """ADR-0982: no hardcoded list. A name nothing here has ever seen is found."""
     fake = estate()
-    fake.repos.append(meta("brand-new-module"))
-    fake.files[("brand-new-module", "PROTO_VERSION")] = "v22.1.0\n"
-    fake.files[("brand-new-module", pr.CALLER)] = CALLER
+    consumer(fake, "brand-new-module")
     names, _ = pr.discover(fake, "yadgarhq")
     assert "brand-new-module" in [m["name"] for m in names]
 
@@ -162,6 +173,25 @@ def test_a_repository_without_proto_version_is_no_consumer_even_with_a_caller():
     fake.files[("chart", pr.CALLER)] = CALLER
     names, rows = pr.discover(fake, "yadgarhq")
     assert "chart" not in [m["name"] for m in names]
+
+
+def test_proto_version_without_proto_paths_is_no_consumer():
+    """The consumer's own `proto` job needs both files (`repin.yaml`'s `where`
+    step); a dispatch to a repository without PROTO_PATHS would do nothing.
+    MUTATION: dropping the PROTO_PATHS check."""
+    fake = estate()
+    del fake.files[("adr", pr.PATHS_FILE)]
+    names, rows = pr.discover(fake, "yadgarhq")
+    assert "adr" not in [m["name"] for m in names]
+    assert next(r for r in rows if r["repo"] == "adr")["status"] == "not-a-consumer"
+
+
+def test_the_caller_is_read_at_the_default_branch_too():
+    """MUTATION: reading the caller at `main` misses seeder (default `trunk`)."""
+    fake = estate()
+    pr.discover(fake, "yadgarhq")
+    assert ("seeder", pr.CALLER, "trunk") in fake.reads
+    assert ("seeder", pr.PATHS_FILE, "trunk") in fake.reads
 
 
 def test_proto_version_without_a_caller_is_reported_not_dispatched():
@@ -209,9 +239,7 @@ def test_a_listing_row_outside_the_owner_or_alphabet_is_an_error_and_never_read(
 def test_more_consumers_than_the_cap_refuses_the_run():
     fake = Fake([], {})
     for i in range(pr.MAX_CONSUMERS + 1):
-        fake.repos.append(meta(f"m{i}"))
-        fake.files[(f"m{i}", "PROTO_VERSION")] = "v1.0.0\n"
-        fake.files[(f"m{i}", pr.CALLER)] = CALLER
+        consumer(fake, f"m{i}")
     with pytest.raises(Refusal):
         pr.discover(fake, "yadgarhq")
 
@@ -219,9 +247,7 @@ def test_more_consumers_than_the_cap_refuses_the_run():
 def test_the_cap_itself_is_allowed():
     fake = Fake([], {})
     for i in range(pr.MAX_CONSUMERS):
-        fake.repos.append(meta(f"m{i}"))
-        fake.files[(f"m{i}", "PROTO_VERSION")] = "v1.0.0\n"
-        fake.files[(f"m{i}", pr.CALLER)] = CALLER
+        consumer(fake, f"m{i}")
     names, _ = pr.discover(fake, "yadgarhq")
     assert len(names) == pr.MAX_CONSUMERS
 
@@ -260,6 +286,30 @@ def test_one_failed_dispatch_reddens_the_run_and_the_rest_still_go():
     assert next(r for r in rows if r["repo"] == "adr")["status"] == "error"
 
 
+def test_the_real_client_posts_to_the_dispatches_endpoint_with_the_ref(monkeypatch):
+    """The `gh api` call itself. MUTATIONS: a wrong path, a hard-coded ref."""
+    seen = []
+
+    def fake_run(argv, input=None, **_kw):
+        seen.append((argv, input))
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(pr.fan_out.subprocess, "run", fake_run)
+    pr.Gh().dispatch("yadgarhq", "seeder", "repin.yaml", "trunk")
+    (argv, stdin), = seen
+    assert argv == ["gh", "api", "-X", "POST",
+                    "repos/yadgarhq/seeder/actions/workflows/repin.yaml/dispatches",
+                    "--input", "-"]
+    assert json.loads(stdin) == {"ref": "trunk"}
+
+
+def test_the_real_client_turns_a_failed_dispatch_into_a_refusal(monkeypatch):
+    monkeypatch.setattr(pr.fan_out.subprocess, "run", lambda argv, **_kw: subprocess.CompletedProcess(
+        argv, 1, stdout="", stderr="HTTP 422: Workflow does not have 'workflow_dispatch' trigger"))
+    with pytest.raises(Refusal):
+        pr.Gh().dispatch("yadgarhq", "adr", "repin.yaml", "main")
+
+
 def test_the_after_order_needs_no_sequencing_here():
     """`# after:` caps a consumer at the named repositories' MERGED pins, read
     by the consumer's own `proto` job. Dispatched at the same moment as project
@@ -268,8 +318,9 @@ def test_the_after_order_needs_no_sequencing_here():
     consumer, `# after:` or not."""
     fake = estate()
     names, _ = pr.discover(fake, "yadgarhq")
+    reads = len(fake.reads)
     pr.dispatch(fake, "yadgarhq", names, live=True)
-    assert all(p != "PROTO_PATHS" for _r, p, _ref in fake.reads)
+    assert len(fake.reads) == reads  # dispatch reads nothing, PROTO_PATHS included
     assert ("yadgarhq", "seeder", "repin.yaml", "trunk") in fake.dispatches
 
 
@@ -359,6 +410,56 @@ def test_only_the_dispatch_step_reads_the_app_token():
 def test_discovery_uses_the_workflow_token_not_the_app():
     _, steps = released_steps()
     assert steps["enumerate"]["env"]["GH_TOKEN"] == "${{ github.token }}"
+
+
+def run_released_step(step_id, env, tmp_path):
+    """Execute a shipped `run:` block of proto-released.yaml with `python3`
+    stubbed; the stub records its argv."""
+    bindir = tmp_path / "bin"
+    bindir.mkdir(exist_ok=True)
+    record = tmp_path / "python3.calls"
+    stub = bindir / "python3"
+    stub.write_text(f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{record}"\n')
+    stub.chmod(0o755)
+    _, steps = released_steps()
+    proc = subprocess.run(
+        ["bash", "-e", "-c", steps[step_id]["run"]], capture_output=True, text=True,
+        env={"PATH": f"{bindir}:{os.environ.get('PATH', '/usr/bin:/bin')}", "RUNNER_TEMP": str(tmp_path), **env})
+    assert proc.returncode == 0, proc.stderr
+    return record.read_text().strip()
+
+
+BASE = {"OWNER": "yadgarhq", "TAG": "v22.1.1", "GH_TOKEN": "t"}
+
+
+def test_the_dispatch_step_goes_live_when_live_with_consumers(tmp_path):
+    argv = run_released_step("dispatch", dict(BASE, LIVE="true", REPOS="adr,seeder"), tmp_path)
+    assert argv.startswith("-E -s scripts/proto_released.py dispatch --owner yadgarhq")
+    assert "--tag v22.1.1" in argv
+    assert argv.endswith("--live")
+
+
+@pytest.mark.parametrize("live,repos", [("false", "adr"), ("true", ""), ("", "adr")])
+def test_the_dispatch_step_stays_dry_otherwise(tmp_path, live, repos):
+    """MUTATION: inverting the live test, or dropping the empty-list arm."""
+    argv = run_released_step("dispatch", dict(BASE, LIVE=live, REPOS=repos), tmp_path)
+    assert "--live" not in argv
+    assert "dispatch --owner yadgarhq" in argv
+
+
+@pytest.mark.parametrize("event,dry,ref,live", [
+    ("workflow_dispatch", "false", "refs/heads/main", "true"),
+    ("workflow_dispatch", "true", "refs/heads/main", "false"),
+])
+def test_the_mode_step_runs_the_real_script(tmp_path, event, dry, ref, live):
+    _, steps = released_steps()
+    out = tmp_path / "out"
+    proc = subprocess.run(
+        ["bash", "-e", "-c", steps["mode"]["run"]], capture_output=True, text=True, cwd=ROOT,
+        env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "GITHUB_OUTPUT": str(out),
+             "EVENT": event, "DRY_RUN": dry, "REF": ref})
+    assert proc.returncode == 0, proc.stderr
+    assert out.read_text() == f"live={live}\n"
 
 
 def test_no_step_interpolates_an_input_into_a_script():
