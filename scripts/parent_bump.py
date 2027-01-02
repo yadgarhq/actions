@@ -109,7 +109,7 @@ from collections import namedtuple
 import chart_publicly_pullable
 import example_pins
 import parent_pending
-from parent_pin import Refusal, pin, pins
+from parent_pin import NotADependency, Refusal, pin, pins
 from repin import greatest, output, summary
 
 # WHERE THE PARENT IS, and both halves are constants rather than inputs. The
@@ -560,7 +560,25 @@ def main(run=None, sleep=None, fetch=None):
         return 2
 
     gh = Gh(owner, run=run, sleep=sleep, fetch=fetch)
-    nxt, note = bump(gh, module, offered, repo)
+    try:
+        nxt, note = bump(gh, module, offered, repo)
+    except NotADependency as absent:
+        # THE ONE REFUSAL THAT ENDS GREEN (yaadgaar 1552). The parent's
+        # `dependencies:` block was read in full and does not name this module, so
+        # there is no pin to move and no parent version to cut: a module's parent
+        # wiring is a later, reviewed edit to the chart. Every other refusal —
+        # a module that IS a dependency and whose pin fails, a chart with no
+        # block, an unreadable shape — still raises and still reddens the job.
+        # A gate may only tighten (ADR-1898), so this is the exact class and
+        # never a substring of the message.
+        text = (
+            f"`{module} {offered}` is released and pullable. The parent chart in "
+            f"`{owner}/{PARENT}` was not re-pinned and no parent version was cut, "
+            f"because `{module}` is not a parent dependency yet: {absent}"
+        )
+        summary("\n".join(["## The parent chart", "", text]))
+        print(f"::notice::parent chart not re-pinned: {module} is not in the parent's dependencies")
+        return 0
     output(module=module, pin=offered, parent=f"v{nxt}" if nxt else "")
     summary("\n".join(["## The parent chart", "", note]))
     return 0

@@ -285,9 +285,22 @@ def test_a_module_absent_from_dependencies_is_refused():
     assert "estate" in str(raised.value)
 
 
+def test_an_absent_module_is_the_not_a_dependency_refusal():
+    """The one refusal the release path may skip on (yaadgaar 1552)."""
+    with pytest.raises(parent_pin.NotADependency):
+        parent_pin.pin(block(), "estate", "0.1.0")
+
+
 def test_a_missing_dependencies_block_is_refused():
-    with pytest.raises(parent_pin.Refusal):
+    with pytest.raises(parent_pin.Refusal) as raised:
         parent_pin.pin(HEAD, "gateway", "0.9.49")
+    assert not isinstance(raised.value, parent_pin.NotADependency)
+
+
+def test_a_downgrade_is_not_the_not_a_dependency_refusal():
+    with pytest.raises(parent_pin.Refusal) as raised:
+        parent_pin.pin(block(), "gateway", "0.9.9")
+    assert not isinstance(raised.value, parent_pin.NotADependency)
 
 
 def test_a_dependencies_key_with_nothing_under_it_is_refused():
