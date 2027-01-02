@@ -1116,7 +1116,7 @@ def import_problem(declared: str, files: list[Path]) -> str | None:
 # `pool::PoolConfig::watched_files` after `use yadgar_store::pool;`.
 # The consumer's assembly test holds what this scan cannot.
 _TYPE_PREFIX = r"(?:&\s*(?:'[A-Za-z_][A-Za-z0-9_]*\s+)?(?:mut\s+)?)?(?:Option\s*<\s*&?\s*)?"
-_PATH = rf"((?:::\s*)?(?:{IDENT}\s*::\s*)*{IDENT})"
+_PATH = rf"((?:{IDENT}\s*::\s*)*{IDENT})"
 
 
 def _key_call(key: str, accessor: str, qualified: bool = False) -> re.Pattern[str]:
@@ -1146,7 +1146,7 @@ def _shadows(text: str, key: str) -> bool:
     wanted = tuple(key.split("::"))
     for statement in USE_STATEMENT.finditer(text):
         for used, alias in _use_paths(statement.group(1)):
-            if (alias or used[-1]) == name and used != wanted:
+            if used and (alias or used[-1]) == name and used != wanted:
                 return True
     return False
 

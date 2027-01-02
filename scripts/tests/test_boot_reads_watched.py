@@ -2262,3 +2262,17 @@ def test_residual_a_glob_import_can_shadow_the_module_unseen(tmp_path):
     rotate = ROTATE_CACHE_TLS + "use crate::prelude::*;\n"
     run_result = run(cache_tls_tree(tmp_path, rotate=rotate))
     assert run_result.returncode == 0, run_result.stderr
+
+
+def test_a_receiver_type_with_a_leading_path_anchor_is_refused(tmp_path):
+    """Review of #308: the old gate refused `::yadgar_store::..` (it never read
+    that spelling); accepting it would WIDEN the gate, which ADR-1898 forbids."""
+    for spelling in ("::yadgar_store::pool::PoolConfig", "&::yadgar_store::pool::PoolConfig"):
+        fold = FOLD_POOL.replace("&PoolConfig", spelling)
+        run_result = run(pool_tree(tmp_path, fold))
+        assert run_result.returncode == 1, spelling
+
+
+def test_a_malformed_use_statement_does_not_crash_the_gate(tmp_path):
+    run_result = run(cache_tls_tree(tmp_path, rotate=ROTATE_CACHE_TLS + "use self.p.x;\n"))
+    assert "Traceback" not in run_result.stderr
