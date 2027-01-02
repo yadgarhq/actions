@@ -1976,3 +1976,289 @@ def test_a_field_receiver_typed_as_the_declared_type_is_a_fold_receiver(tmp_path
     rotate = ROTATE_LIBRARY + "\n" + STORE_MARKERS.splitlines(True)[1] + fold
     run_result = run(store_tree(tmp_path, rotate=rotate, store="use yadgar_store::pool::PoolConfig;\n"))
     assert run_result.returncode == 0, run_result.stderr
+
+
+# --------------------------------------------------------------------------
+# yaadgaar 1545: the residual bypasses of the 1544 fold check, closed (ADR-1804:
+# regex level, a TIGHTENING per ADR-1898 -- every change below only refuses more).
+#
+#   1. A wrapper `W` counts only when the delegating call sits inside W's own
+#      `fn watched_files` in an `impl W` block, not anywhere in the same file.
+#   2. A bare `tls::watched_files(..)` or `PoolConfig::watched_files(..)` counts
+#      only in a file that declares no local item of that name and imports no
+#      other path under that name (`use other::tls;`, `mod tls`). The crate-
+#      qualified call (`yadgar_cache::tls::watched_files`) is never in doubt.
+#   3. A receiver's type is read from its own function (parameters and `let`
+#      bindings) or, behind a `.`, from `struct` field declarations, and EVERY
+#      type found must be the declared key or a delegating wrapper. A path on
+#      the type (`other::PoolConfig`) must be the key's own.
+#
+# RESIDUAL (pinned below, regex-level): a same-function rebind with no type
+# (`let pool = make();`), a glob import (`use crate::prelude::*;`), and two local
+# types of one name in different modules are not told apart.
+# --------------------------------------------------------------------------
+
+POOL_MARKER = STORE_MARKERS.splitlines(True)[1]
+
+
+def pool_tree(tmp_path: Path, fold: str, store: str = STORE_IMPORT, extra: dict | None = None) -> Path:
+    rotate = ROTATE_LIBRARY + "\n" + POOL_MARKER + fold
+    tree = store_tree(tmp_path, rotate=rotate, store=store)
+    for relative, body in (extra or {}).items():
+        write(tree, relative, body)
+    return tree
+
+
+def cache_wrapper_tree(tmp_path: Path, cache_tail: str, wrapper: str = CACHE_WRAPPER) -> Path:
+    return cache_tree(
+        tmp_path, cache=CACHE_IMPORT.replace(CACHE_WRAPPER, wrapper) + cache_tail
+    )
+
+
+NON_DELEGATING_WRAPPER = CACHE_WRAPPER.replace("ValkeyConfig::watched_files", "Vec::new")
+
+
+# ---- 1. the wrapper's delegation must sit inside its own impl ----
+
+def test_a_wrapper_beside_an_unrelated_library_call_in_its_file_is_refused(tmp_path):
+    unrelated = (
+        "pub fn unrelated(c: &ValkeyConfig) -> Vec<&Path> {\n"
+        "    ValkeyConfig::watched_files(c)\n"
+        "}\n"
+    )
+    run_result = run(cache_wrapper_tree(tmp_path, unrelated, NON_DELEGATING_WRAPPER))
+    assert run_result.returncode == 1
+    assert "ValkeyConfig" in run_result.stderr
+
+
+def test_a_wrapper_delegating_in_another_method_is_refused(tmp_path):
+    wrapper = (
+        "pub struct Config { valkey: Option<ValkeyConfig> }\n"
+        "impl Config {\n"
+        "    pub fn watched_files(&self) -> Vec<&Path> {\n"
+        "        Vec::new()\n"
+        "    }\n"
+        "    pub fn other(&self) -> Vec<&Path> {\n"
+        "        self.valkey.as_ref().map(ValkeyConfig::watched_files).unwrap_or_default()\n"
+        "    }\n"
+        "}\n"
+    )
+    run_result = run(cache_wrapper_tree(tmp_path, "", wrapper))
+    assert run_result.returncode == 1
+    assert "ValkeyConfig" in run_result.stderr
+
+
+def test_a_wrapper_delegating_from_a_second_impl_block_passes(tmp_path):
+    wrapper = (
+        "pub struct Config { valkey: Option<ValkeyConfig> }\n"
+        "impl Config {\n"
+        "    pub fn enabled(&self) -> bool { true }\n"
+        "}\n"
+        "impl<T> Config {\n"
+        "    pub fn watched_files(&self) -> Vec<&Path> {\n"
+        "        self.valkey.as_ref().map(ValkeyConfig::watched_files).unwrap_or_default()\n"
+        "    }\n"
+        "}\n"
+    )
+    run_result = run(cache_wrapper_tree(tmp_path, "", wrapper))
+    assert run_result.returncode == 0, run_result.stderr
+
+
+def test_a_wrapper_whose_delegating_call_is_in_a_comment_is_refused(tmp_path):
+    wrapper = NON_DELEGATING_WRAPPER.replace(
+        "Vec::new()", "Vec::new() // ValkeyConfig::watched_files\n"
+    )
+    run_result = run(cache_wrapper_tree(tmp_path, "", wrapper))
+    assert run_result.returncode == 1
+
+
+# ---- 2. a bare call needs a file that does not shadow the name ----
+
+def test_a_local_tls_module_is_not_the_librarys(tmp_path):
+    local = (
+        "mod tls {\n"
+        "    pub fn watched_files(_: &Path, _: Option<(&Path, &Path)>) -> Vec<&'static Path> { Vec::new() }\n"
+        "}\n"
+    )
+    rotate = ROTATE_CACHE_TLS + local
+    run_result = run(cache_tls_tree(tmp_path, rotate=rotate))
+    assert run_result.returncode == 1
+    assert "tls::watched_files" in run_result.stderr
+
+
+def test_a_local_tls_module_does_not_hide_the_crate_qualified_call(tmp_path):
+    call = "yadgar_cache::tls::watched_files(ca, pair)"
+    rotate = (
+        ROTATE_LIBRARY + "\n" + CACHE_TLS_MARKER
+        + f"pub fn f(i: Inputs) -> Inputs {{ {call}.into_iter().fold(i, |i, p| i.also(p)) }}\n"
+        + "mod tls {}\n"
+    )
+    run_result = run(cache_tls_tree(tmp_path, rotate=rotate))
+    assert run_result.returncode == 0, run_result.stderr
+
+
+def test_a_tls_imported_from_another_path_in_the_folding_file_is_refused(tmp_path):
+    """`use other::tls;` beside the bare call; the library's `tls` is imported
+    in ANOTHER file (so the tree-wide import evidence holds)."""
+    rotate = ROTATE_CACHE_TLS + "use other::tls;\n"
+    run_result = run(cache_tls_tree(tmp_path, rotate=rotate))
+    assert run_result.returncode == 1
+    assert "tls::watched_files" in run_result.stderr
+
+
+def test_a_tls_imported_from_the_crate_local_tree_is_refused(tmp_path):
+    rotate = ROTATE_CACHE_TLS + "use crate::tls;\n"
+    run_result = run(cache_tls_tree(tmp_path, rotate=rotate))
+    assert run_result.returncode == 1
+
+
+def test_a_tls_import_in_another_file_does_not_shadow_the_folding_file(tmp_path):
+    """Only the folding file's own names matter."""
+    cache_tls_tree(tmp_path)
+    write(tmp_path, "src/elsewhere.rs", "use other::tls;\n")
+    run_result = run(tmp_path)
+    assert run_result.returncode == 0, run_result.stderr
+
+
+def test_a_pool_imported_from_another_path_in_the_folding_file_is_refused(tmp_path):
+    tree = pool_tree(
+        tmp_path,
+        FOLD_POOL,
+        store="use other::PoolConfig;\n",
+        extra={"src/limit.rs": STORE_IMPORT},
+    )
+    run_result = run(tree)
+    assert run_result.returncode == 1
+    assert "PoolConfig" in run_result.stderr
+
+
+def test_a_local_pool_type_in_the_folding_file_is_refused(tmp_path):
+    tree = pool_tree(
+        tmp_path,
+        FOLD_POOL + "struct PoolConfig;\n",
+        extra={"src/limit.rs": STORE_IMPORT},
+    )
+    run_result = run(tree)
+    assert run_result.returncode == 1
+
+
+# ---- 3. a receiver is typed by its own function, and every type must fit ----
+
+def test_a_receiver_typed_in_another_function_is_not_its_type(tmp_path):
+    fold = (
+        "pub fn with_credential(inputs: Inputs, pool: &CredentialSource) -> Inputs {\n"
+        "    pool.watched_files().into_iter().fold(inputs, |i, p| i.also(p))\n"
+        "}\n"
+        "pub fn unrelated(pool: &PoolConfig) -> usize { 0 }\n"
+    )
+    run_result = run(pool_tree(tmp_path, fold))
+    assert run_result.returncode == 1
+    assert "PoolConfig" in run_result.stderr
+
+
+def test_a_receiver_typed_two_ways_in_one_function_is_refused(tmp_path):
+    fold = (
+        "pub fn f(inputs: Inputs, pool: &PoolConfig) -> Inputs {\n"
+        "    let pool = CredentialSource::from_env();\n"
+        "    pool.watched_files().into_iter().fold(inputs, |i, p| i.also(p))\n"
+        "}\n"
+    )
+    run_result = run(pool_tree(tmp_path, fold))
+    assert run_result.returncode == 1
+
+
+def test_a_receiver_with_a_foreign_path_on_its_type_is_refused(tmp_path):
+    fold = FOLD_POOL.replace("&PoolConfig", "&other::PoolConfig")
+    run_result = run(pool_tree(tmp_path, fold))
+    assert run_result.returncode == 1
+
+
+def test_a_receiver_spelled_with_the_keys_own_path_passes(tmp_path):
+    fold = FOLD_POOL.replace("&PoolConfig", "&yadgar_store::pool::PoolConfig")
+    run_result = run(pool_tree(tmp_path, fold))
+    assert run_result.returncode == 0, run_result.stderr
+
+
+def test_a_field_receiver_is_typed_by_a_struct_not_a_function(tmp_path):
+    fold = (
+        "pub fn f(inputs: Inputs, state: &State) -> Inputs {\n"
+        "    state.pool.watched_files().into_iter().fold(inputs, |i, p| i.also(p))\n"
+        "}\n"
+        "pub struct State {\n    pool: CredentialSource,\n}\n"
+        "pub fn unrelated(pool: &PoolConfig) -> usize { 0 }\n"
+    )
+    run_result = run(pool_tree(tmp_path, fold))
+    assert run_result.returncode == 1
+
+
+def test_a_receiver_name_reused_with_another_type_in_an_unrelated_function_passes(tmp_path):
+    """The scope is the function: another function's `pool: &CredentialSource`
+    says nothing about this one's `pool: &PoolConfig`."""
+    fold = FOLD_POOL + "pub fn unrelated(pool: &CredentialSource) -> usize { 0 }\n"
+    run_result = run(pool_tree(tmp_path, fold))
+    assert run_result.returncode == 0, run_result.stderr
+
+
+def test_a_field_receiver_ignores_a_parameter_of_the_same_name_elsewhere(tmp_path):
+    fold = (
+        "pub fn f(inputs: Inputs, state: &State) -> Inputs {\n"
+        "    state.pool.watched_files().into_iter().fold(inputs, |i, p| i.also(p))\n"
+        "}\n"
+        "pub struct State {\n    pool: PoolConfig,\n}\n"
+        "pub fn unrelated(pool: &CredentialSource) -> usize { 0 }\n"
+    )
+    run_result = run(pool_tree(tmp_path, fold))
+    assert run_result.returncode == 0, run_result.stderr
+
+
+def test_a_receiver_in_no_function_is_refused(tmp_path):
+    fold = (
+        "pub fn f(pool: &PoolConfig) {}\n"
+        "const X: usize = POOL.watched_files().len();\n"
+    )
+    run_result = run(pool_tree(tmp_path, fold))
+    assert run_result.returncode == 1
+
+
+# ---- the three false refusals #1545 names stay refused: accepting any of them
+# cannot be shown safe at regex level (ADR-1898) ----
+
+def test_the_named_false_refusals_stay_refused(tmp_path):
+    for label, fold, store in (
+        (
+            "self in an impl of the key's name",
+            "impl PoolConfig {\n    fn f(&self, inputs: Inputs) -> Inputs {\n"
+            "        self.watched_files().into_iter().fold(inputs, |i, p| i.also(p))\n    }\n}\n",
+            STORE_IMPORT,
+        ),
+        ("Arc", FOLD_POOL.replace("&PoolConfig", "Arc<PoolConfig>"), STORE_IMPORT),
+        (
+            "module-qualified type",
+            "pub fn f(inputs: Inputs) -> Inputs {\n"
+            "    pool::PoolConfig::watched_files(x).into_iter().fold(inputs, |i, p| i.also(p))\n}\n",
+            STORE_IMPORT + "use yadgar_store::pool;\n",
+        ),
+    ):
+        run_result = run(pool_tree(tmp_path, fold, store=store))
+        assert run_result.returncode == 1, label
+
+
+# ---- RESIDUAL, pinned: these pass today and are stated, not fixed ----
+
+def test_residual_an_untyped_rebind_in_the_same_function_passes(tmp_path):
+    """`let pool = make();` gives the name no type this scan can read, so the
+    receiver keeps the parameter's. The consumer's assembly test holds it."""
+    fold = (
+        "pub fn f(inputs: Inputs, pool: &PoolConfig) -> Inputs {\n"
+        "    let pool = make_something_else();\n"
+        "    pool.watched_files().into_iter().fold(inputs, |i, p| i.also(p))\n"
+        "}\n"
+    )
+    run_result = run(pool_tree(tmp_path, fold))
+    assert run_result.returncode == 0, run_result.stderr
+
+
+def test_residual_a_glob_import_can_shadow_the_module_unseen(tmp_path):
+    rotate = ROTATE_CACHE_TLS + "use crate::prelude::*;\n"
+    run_result = run(cache_tls_tree(tmp_path, rotate=rotate))
+    assert run_result.returncode == 0, run_result.stderr
