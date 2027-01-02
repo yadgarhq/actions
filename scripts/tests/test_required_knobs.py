@@ -64,10 +64,10 @@ def test_every_plan_row_is_accounted_for():
     # rows and the seven-row `heat` table; audit P5 added the 54-row `audit` and 69-row
     # `audit-db` tables, gateway `sourceAddress.trustedProxyCidrs` and two iam
     # `authEvents.*` rows; agent-prompt, block P6 added the `agent-prompt`, `agent-prompt-db`,
-    # `block` and `block-db` tables and 21 gateway rows, 9 more `chart` rows; yaadgaar 1324 added 14 gateway, 2 `memory-db` and 8 `chart` rows; yaadgaar 1273 added 53 `heat` rows and yaadgaar 1325 removed the gateway `projectValidation.mode` row; yaadgaar 1273 and 1048 step 7 added the 68-row `heat-db` table and three `chart` rows; recall P6 added the 70-row `recall`, 56-row `rank` and 56-row `embed` tables and nine gateway `recall.*` rows; adr S3 (yaadgaar 1408) added the 70-row `adr-db` table; yaadgaar 1431 added the 47-row `adr` table; yaadgaar 1432 added the two `memory-db` `retention.*` rows; yaadgaar 1436 added seven gateway `adr.*` rows and yaadgaar 1434 the eight-row `memory` table; yaadgaar 1149 grew the `memory` table by 70 rows; wiki P7 (yaadgaar 779) added the 65-row `wiki-db` and 72-row `wiki` tables and four gateway `wiki.*` rows; wiki W11 (yaadgaar 1016) added three `wiki-db` rows; yaadgaar 1170 step 3 removed the `memory-db` `projectValidation.mode` row). A row the parser cannot read
+    # `block` and `block-db` tables and 21 gateway rows, 9 more `chart` rows; yaadgaar 1324 added 14 gateway, 2 `memory-db` and 8 `chart` rows; yaadgaar 1273 added 53 `heat` rows and yaadgaar 1325 removed the gateway `projectValidation.mode` row; yaadgaar 1273 and 1048 step 7 added the 68-row `heat-db` table and three `chart` rows; recall P6 added the 70-row `recall`, 56-row `rank` and 56-row `embed` tables and nine gateway `recall.*` rows; adr S3 (yaadgaar 1408) added the 70-row `adr-db` table; yaadgaar 1431 added the 47-row `adr` table; yaadgaar 1432 added the two `memory-db` `retention.*` rows; yaadgaar 1436 added seven gateway `adr.*` rows and yaadgaar 1434 the eight-row `memory` table; yaadgaar 1149 grew the `memory` table by 70 rows; wiki P7 (yaadgaar 779) added the 65-row `wiki-db` and 72-row `wiki` tables and four gateway `wiki.*` rows; wiki W11 (yaadgaar 1016) added three `wiki-db` rows; yaadgaar 1170 step 3 removed the `memory-db` `projectValidation.mode` row; yaadgaar 1569 step 4 and 1436 added 50 `chart` rows). A row the parser cannot read
     # is an error, never a dropped row.
     rows = required_knobs.rows(FIXTURE.read_text(encoding="utf-8"))
-    assert len(rows) == 1934
+    assert len(rows) == 1984
     by_section = {}
     for section, _, _ in rows:
         by_section[section] = by_section.get(section, 0) + 1
@@ -75,10 +75,10 @@ def test_every_plan_row_is_accounted_for():
         "gateway": 148, "iam": 69, "iam-db": 63, "task": 46, "task-db": 65,
         "project": 46, "project-db": 64, "tag": 60, "tag-db": 64, "memory-db": 67, "memory": 80,
         "heat": 60, "heat-db": 68, "audit": 54, "audit-db": 69,
-        "agent-prompt": 47, "agent-prompt-db": 68, "block": 47, "block-db": 70, "adr-db": 70, "adr": 47, "recall": 70, "rank": 56, "embed": 59, "wiki-db": 68, "wiki": 72, "platform": 163, "chart": 49, "seeder": 25,
+        "agent-prompt": 47, "agent-prompt-db": 68, "block": 47, "block-db": 70, "adr-db": 70, "adr": 47, "recall": 70, "rank": 56, "embed": 59, "wiki-db": 68, "wiki": 72, "platform": 163, "chart": 99, "seeder": 25,
     }
     required = sum(1 for _, _, klass in rows if klass.startswith("R-"))
-    assert required == 510  # 427 before ADR-1894 (memory-db and chart `projectValidation.mode` became OK), 425 after, +13 for the `adr` table, +2 for the `memory-db` `retention.*` rows, +3 for the gateway `adr.*` rows, +3 for the `memory` `embed.*` rows, +19 for the rest of the `memory` table (yaadgaar 1149); the three `embed` `model.*` rows are OK (yaadgaar 1426); +1 for `memory` `sealKey.secretName` (R-a, yaadgaar 1467, ADR-1904), and `secretScan.deadlineMs` is OK; +3 for the gateway `wiki.*` rows, +18 for the `wiki-db` table and +21 for the `wiki` table (yaadgaar 779); +2 for the `wiki-db` `retention.*` rows (yaadgaar 1016), and `tombstoneSweep.pagesPerPass` is OK
+    assert required == 537  # 427 before ADR-1894 (memory-db and chart `projectValidation.mode` became OK), 425 after, +13 for the `adr` table, +2 for the `memory-db` `retention.*` rows, +3 for the gateway `adr.*` rows, +3 for the `memory` `embed.*` rows, +19 for the rest of the `memory` table (yaadgaar 1149); the three `embed` `model.*` rows are OK (yaadgaar 1426); +1 for `memory` `sealKey.secretName` (R-a, yaadgaar 1467, ADR-1904), and `secretScan.deadlineMs` is OK; +3 for the gateway `wiki.*` rows, +18 for the `wiki-db` table and +21 for the `wiki` table (yaadgaar 779); +2 for the `wiki-db` `retention.*` rows (yaadgaar 1016), and `tombstoneSweep.pagesPerPass` is OK; +27 for the new `chart` rows (yaadgaar 1569 step 4 and 1436)
 
 
 def test_the_parent_section_is_keyed_by_its_chart_name():
@@ -455,3 +455,25 @@ def test_every_wiki_and_wiki_db_leaf_is_classified_as_the_chart_it_copies():
     for key in ("host", "port", "requestTimeoutSeconds", "tls.enabled", "tls.caSecret", "tls.caSecretKey", "tls.domain"):
         kind = "required" if f"adr.{key}" in gateway["required"] else "default_ok"
         assert f"wiki.{key}" in gateway[kind], key
+
+
+def test_the_parent_queue_adr_recall_and_ssl_leaves_take_the_module_class():
+    # yaadgaar 1569 step 4 and 1436: the parent chart lists every leaf of its values.yaml. Each new
+    # leaf takes the class of the module chart's own row where one exists (ADR-1804).
+    charts = required_knobs.knobs(FIXTURE.read_text(encoding="utf-8"))
+    parent = charts["yadgar"]
+    assert len(parent["required"]) + len(parent["default_ok"]) == 99
+    for module in ("iam-db", "project-db", "task-db"):
+        for leaf in ("database.sslMode", "database.sslCaSecret", "database.sslCaSecretKey"):
+            kind = "required" if leaf in charts[module]["required"] else "default_ok"
+            assert f"{module}.{leaf}" in parent[kind], f"{module}.{leaf}"
+    for key in (
+        "queue.tls.enabled", "queue-db.tls.clientAuth", "write.tls.enabled", "write.queue.tls.enabled",
+        "write.autoscaling.prometheusServerAddress", "memory.queue.host", "adr-db.numberSeed", "recall.providerOrder",
+    ):
+        assert key in parent["required"], key
+    for key in (
+        "platform.preflight.probes.cnpg", "queue.autoscaling.enabled", "write.autoscaling.keda.enabled",
+        "queue.queueDb.tls.clientCertSecret", "recall.providers.memory.wantsEmbedding", "memory.queue.port",
+    ):
+        assert key in parent["default_ok"], key
