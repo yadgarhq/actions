@@ -574,7 +574,17 @@ jobs:
           sudo tar -xzf "$file" --strip-components=1 -C /usr/local/bin --wildcards '*/cargo-deny'
 
       # No SKIP. Every hook the repository declares runs here.
+      #
+      # AT THE `manual` STAGE (yaadgaar 1570; Max, 2027-01-02: the full suites
+      # run on the GitHub runners, not on every local commit). A repository
+      # moves a full-suite hook off the commit path with `stages: [manual]`,
+      # and this run still executes it. A hook with no `stages` runs in every
+      # stage, `manual` included, so nothing the default stage ran drops out.
+      # `scripts/tests/test_ci_pr_precommit_manual_stage.py` refuses a class
+      # hook that declares `stages` without `manual`, the one way out.
       - uses: pre-commit/action@2c7b3805fd2a0fd8c1884dcaebf91fc102a13ecd # v3.0.1
+        with:
+          extra_args: --all-files --hook-stage manual
 
   # NOT hook-covered, and that is the line: pre-commit owns what pre-commit can
   # define. These need a runner and network, so they are jobs.
