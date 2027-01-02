@@ -661,6 +661,27 @@ def test_an_unreadable_classes_json_at_the_tag_is_a_c5_skip():
     assert not got["reason"].startswith("error:")
 
 
+@pytest.mark.parametrize("shape", [
+    "overrides-a-list", "repo-entry-a-list", "hook-entry-a-number",
+    "hook-entry-a-string", "hook-entry-a-list-of-pairs"])
+def test_a_malformed_override_at_the_tag_is_a_c5_skip_not_an_error(shape):
+    # yaadgaar 1568: `overrides`, the repository's entry or one hook's entry
+    # that is not an object must be a C5 skip, never an `error:` row.
+    case, data = rendered_case()
+    bad = json.loads(json.dumps(data))
+    hook = "chart-required-defaults"
+    bad["overrides"] = {
+        "overrides-a-list": [],
+        "repo-entry-a-list": {case.repo: [hook]},
+        "hook-entry-a-number": {case.repo: {hook: 5}},
+        "hook-entry-a-string": {case.repo: {hook: "ab"}},
+        "hook-entry-a-list-of-pairs": {case.repo: {hook: [["args", ["x"]]]}},
+    }[shape]
+    put_tag_classes(case, bad)
+    got = skipped(case, "C")
+    assert "C5: classes.json at v1.38.2: `overrides`" in got["reason"], got["reason"]
+
+
 def test_a_class_option_that_does_not_render_back_is_a_c5_skip():
     # An option key with a newline writes a second option line `render` never
     # meant; it parses back as two keys, not the class's one.
