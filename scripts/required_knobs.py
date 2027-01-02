@@ -17,7 +17,9 @@ counts as REQUIRED (fail closed). A grouped row, `registry (roots, teams)`,
 expands to `registry.roots` and `registry.teams`.
 
 Only rows under `## Per-chart tables` are read, up to the next `## ` heading. The
-plan's `### chart` table is the parent chart, whose Chart.yaml says `name: yadgar`.
+plan's `### chart` table is the parent chart, whose Chart.yaml says `name: yadgar`, and
+its `### module-template-db` table is the template chart whose Chart.yaml says
+`name: skeleton-db`.
 
 `scripts/tests/test_required_knobs.py` holds the shipped file equal to a vendored
 copy of those tables. ADR-1143's consequence: a plan row change and this file change
@@ -33,8 +35,8 @@ import re
 import sys
 from pathlib import Path
 
-SECTIONS = ("gateway", "iam", "iam-db", "task", "task-db", "project", "project-db", "tag", "tag-db", "memory-db", "memory", "heat", "heat-db", "audit", "audit-db", "agent-prompt", "agent-prompt-db", "block", "block-db", "adr-db", "adr", "recall", "rank", "embed", "wiki-db", "wiki", "platform", "chart", "seeder")
-SECTION_TO_CHART = {"chart": "yadgar"}
+SECTIONS = ("gateway", "iam", "iam-db", "task", "task-db", "project", "project-db", "tag", "tag-db", "memory-db", "memory", "heat", "heat-db", "audit", "audit-db", "agent-prompt", "agent-prompt-db", "block", "block-db", "adr-db", "adr", "recall", "rank", "embed", "wiki-db", "wiki", "queue-db", "queue", "write", "module-template-db", "platform", "chart", "seeder")
+SECTION_TO_CHART = {"chart": "yadgar", "module-template-db": "skeleton-db"}
 START = "## Per-chart tables"
 ROW = re.compile(r"^\|\s*`(?P<key>[^`]+)`\s*\|\s*(?P<klass>[^|]*?)\s*\|")
 REQUIRED = re.compile(r"^R-[abc](?: \(HARD\))?$")

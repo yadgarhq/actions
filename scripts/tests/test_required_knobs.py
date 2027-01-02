@@ -64,10 +64,10 @@ def test_every_plan_row_is_accounted_for():
     # rows and the seven-row `heat` table; audit P5 added the 54-row `audit` and 69-row
     # `audit-db` tables, gateway `sourceAddress.trustedProxyCidrs` and two iam
     # `authEvents.*` rows; agent-prompt, block P6 added the `agent-prompt`, `agent-prompt-db`,
-    # `block` and `block-db` tables and 21 gateway rows, 9 more `chart` rows; yaadgaar 1324 added 14 gateway, 2 `memory-db` and 8 `chart` rows; yaadgaar 1273 added 53 `heat` rows and yaadgaar 1325 removed the gateway `projectValidation.mode` row; yaadgaar 1273 and 1048 step 7 added the 68-row `heat-db` table and three `chart` rows; recall P6 added the 70-row `recall`, 56-row `rank` and 56-row `embed` tables and nine gateway `recall.*` rows; adr S3 (yaadgaar 1408) added the 70-row `adr-db` table; yaadgaar 1431 added the 47-row `adr` table; yaadgaar 1432 added the two `memory-db` `retention.*` rows; yaadgaar 1436 added seven gateway `adr.*` rows and yaadgaar 1434 the eight-row `memory` table; yaadgaar 1149 grew the `memory` table by 70 rows; wiki P7 (yaadgaar 779) added the 65-row `wiki-db` and 72-row `wiki` tables and four gateway `wiki.*` rows; wiki W11 (yaadgaar 1016) added three `wiki-db` rows; yaadgaar 1170 step 3 removed the `memory-db` `projectValidation.mode` row; yaadgaar 1569 step 4 and 1436 added 50 `chart` rows). A row the parser cannot read
+    # `block` and `block-db` tables and 21 gateway rows, 9 more `chart` rows; yaadgaar 1324 added 14 gateway, 2 `memory-db` and 8 `chart` rows; yaadgaar 1273 added 53 `heat` rows and yaadgaar 1325 removed the gateway `projectValidation.mode` row; yaadgaar 1273 and 1048 step 7 added the 68-row `heat-db` table and three `chart` rows; recall P6 added the 70-row `recall`, 56-row `rank` and 56-row `embed` tables and nine gateway `recall.*` rows; adr S3 (yaadgaar 1408) added the 70-row `adr-db` table; yaadgaar 1431 added the 47-row `adr` table; yaadgaar 1432 added the two `memory-db` `retention.*` rows; yaadgaar 1436 added seven gateway `adr.*` rows and yaadgaar 1434 the eight-row `memory` table; yaadgaar 1149 grew the `memory` table by 70 rows; wiki P7 (yaadgaar 779) added the 65-row `wiki-db` and 72-row `wiki` tables and four gateway `wiki.*` rows; wiki W11 (yaadgaar 1016) added three `wiki-db` rows; yaadgaar 1170 step 3 removed the `memory-db` `projectValidation.mode` row; yaadgaar 1569 step 4 and 1436 added 50 `chart` rows; queue P5 (yaadgaar 854) and yaadgaar 572 added the 73-row `queue-db`, 47-row `queue`, 59-row `write` and 68-row `module-template-db` tables). A row the parser cannot read
     # is an error, never a dropped row.
     rows = required_knobs.rows(FIXTURE.read_text(encoding="utf-8"))
-    assert len(rows) == 1984
+    assert len(rows) == 2231
     by_section = {}
     for section, _, _ in rows:
         by_section[section] = by_section.get(section, 0) + 1
@@ -75,10 +75,11 @@ def test_every_plan_row_is_accounted_for():
         "gateway": 148, "iam": 69, "iam-db": 63, "task": 46, "task-db": 65,
         "project": 46, "project-db": 64, "tag": 60, "tag-db": 64, "memory-db": 67, "memory": 80,
         "heat": 60, "heat-db": 68, "audit": 54, "audit-db": 69,
-        "agent-prompt": 47, "agent-prompt-db": 68, "block": 47, "block-db": 70, "adr-db": 70, "adr": 47, "recall": 70, "rank": 56, "embed": 59, "wiki-db": 68, "wiki": 72, "platform": 163, "chart": 99, "seeder": 25,
+        "agent-prompt": 47, "agent-prompt-db": 68, "block": 47, "block-db": 70, "adr-db": 70, "adr": 47, "recall": 70, "rank": 56, "embed": 59, "wiki-db": 68, "wiki": 72, "queue-db": 73, "queue": 47, "write": 59, "module-template-db": 68,
+        "platform": 163, "chart": 99, "seeder": 25,
     }
     required = sum(1 for _, _, klass in rows if klass.startswith("R-"))
-    assert required == 537  # 427 before ADR-1894 (memory-db and chart `projectValidation.mode` became OK), 425 after, +13 for the `adr` table, +2 for the `memory-db` `retention.*` rows, +3 for the gateway `adr.*` rows, +3 for the `memory` `embed.*` rows, +19 for the rest of the `memory` table (yaadgaar 1149); the three `embed` `model.*` rows are OK (yaadgaar 1426); +1 for `memory` `sealKey.secretName` (R-a, yaadgaar 1467, ADR-1904), and `secretScan.deadlineMs` is OK; +3 for the gateway `wiki.*` rows, +18 for the `wiki-db` table and +21 for the `wiki` table (yaadgaar 779); +2 for the `wiki-db` `retention.*` rows (yaadgaar 1016), and `tombstoneSweep.pagesPerPass` is OK; +27 for the new `chart` rows (yaadgaar 1569 step 4 and 1436)
+    assert required == 601  # 427 before ADR-1894 (memory-db and chart `projectValidation.mode` became OK), 425 after, +13 for the `adr` table, +2 for the `memory-db` `retention.*` rows, +3 for the gateway `adr.*` rows, +3 for the `memory` `embed.*` rows, +19 for the rest of the `memory` table (yaadgaar 1149); the three `embed` `model.*` rows are OK (yaadgaar 1426); +1 for `memory` `sealKey.secretName` (R-a, yaadgaar 1467, ADR-1904), and `secretScan.deadlineMs` is OK; +3 for the gateway `wiki.*` rows, +18 for the `wiki-db` table and +21 for the `wiki` table (yaadgaar 779); +2 for the `wiki-db` `retention.*` rows (yaadgaar 1016), and `tombstoneSweep.pagesPerPass` is OK; +27 for the new `chart` rows (yaadgaar 1569 step 4 and 1436); +18 `queue-db`, +13 `queue`, +15 `write` and +18 `module-template-db` (yaadgaar 854, 572)
 
 
 def test_the_parent_section_is_keyed_by_its_chart_name():
@@ -87,6 +88,7 @@ def test_the_parent_section_is_keyed_by_its_chart_name():
     assert set(charts) == {
         "gateway", "iam", "iam-db", "task", "task-db", "project", "project-db", "tag", "tag-db", "memory-db",
         "heat", "heat-db", "audit", "audit-db", "agent-prompt", "agent-prompt-db", "block", "block-db", "adr-db", "adr", "recall", "rank", "embed", "platform", "yadgar", "seeder", "memory", "wiki", "wiki-db",
+        "queue-db", "queue", "write", "skeleton-db",
     }
     assert "global.hostname" in charts["yadgar"]["required"]
 
@@ -477,3 +479,35 @@ def test_the_parent_queue_adr_recall_and_ssl_leaves_take_the_module_class():
         "queue.queueDb.tls.clientCertSecret", "recall.providers.memory.wantsEmbedding", "memory.queue.port",
     ):
         assert key in parent["default_ok"], key
+
+
+def test_the_queue_write_and_module_template_db_charts_are_listed_as_their_siblings():
+    # queue P5 (yaadgaar 854) and yaadgaar 572: four new tables. `module-template-db` is keyed by its
+    # Chart.yaml name, `skeleton-db`, and copies `agent-prompt-db`; `queue-db` adds the five QU2 bounds
+    # (DEFAULT-OK); `queue` is `block` with `queueDb.*` for `blockDb.*`. Each parent `queue.*`,
+    # `queue-db.*` and `write.*` leaf has the class of the module's own row (ADR-1804).
+    charts = required_knobs.knobs(FIXTURE.read_text(encoding="utf-8"))
+    assert "module-template-db" not in charts
+    assert charts["skeleton-db"] == charts["agent-prompt-db"]
+    bounds = ["intake.maxJobs", "intake.perProjectMaxBytes", "intake.perProjectMaxJobs",
+              "notices.originWindowSeconds", "notices.perProjectCap"]
+    assert charts["queue-db"]["required"] == charts["agent-prompt-db"]["required"]
+    assert charts["queue-db"]["default_ok"] == sorted(charts["agent-prompt-db"]["default_ok"] + bounds)
+    swap = lambda keys: sorted(k.replace("blockDb", "queueDb") for k in keys)
+    assert charts["queue"] == {kind: swap(charts["block"][kind]) for kind in ("required", "default_ok")}
+    write = charts["write"]
+    assert (len(write["required"]), len(write["default_ok"])) == (15, 44)
+    for key in ("queue.host", "queue.tls.caSecret", "queue.tls.enabled", "sinks.memory.host", "sinks.wiki.host",
+                "autoscaling.prometheusServerAddress", "networkPolicy.enabled"):
+        assert key in write["required"], key
+    for key in ("drain.batch", "drain.maxAttempts", "drain.leaseSeconds", "sinks.wiki.enabled",
+                "autoscaling.keda.enabled", "queue.tls.clientCertSecret", "database.sslCaSecretKey"):
+        assert key in (write if not key.startswith("database.") else charts["queue-db"])["default_ok"], key
+    parent, checked = charts["yadgar"], 0
+    for kind in ("required", "default_ok"):
+        for key in parent[kind]:
+            module, _, leaf = key.partition(".")
+            if module in ("queue", "queue-db", "write"):
+                assert leaf in charts[module][kind], key
+                checked += 1
+    assert checked == 16
