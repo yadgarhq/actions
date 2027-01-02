@@ -37,6 +37,8 @@ checkout's root, the command `yadgarhq/chart`'s own CI runs, with four changes:
     parent checkout sits INSIDE the pull request's working tree, and the parent
     carries no pytest config, so without these a `pytest.ini` or `conftest.py`
     at the pull request's root became the rootdir and could force the run green.
+    `GITHUB_EVENT_NAME` is `push` (`PARENT_EVENT`, yaadgaar 1562): the suite
+    tests chart main, so it runs in main's context, not the pull request's.
   * MINUS A NAMED DESELECT LIST (Max's ruling, 2026-11-03, option (a)):
     `LITERAL_COUNT_TESTS` pin object counts and sets as literals that the
     parent moves AFTER a pin (its `ci.yaml`), so a module PR that adds one
@@ -521,6 +523,19 @@ class Budget:
         return max(0.001, self.deadline - time.monotonic())
 
 
+PARENT_EVENT = "push"
+"""The event the parent suite runs under (yaadgaar 1562). The checkout is
+yadgarhq/chart `main`, the tree chart's own CI tests on a push, so the suite
+sees a push, never the consumer's `pull_request`. chart's `parent_at()` reads
+`GITHUB_EVENT_NAME`: on a push, a stamped example pin that is newer than every
+version on GHCR is a version being cut, and it packages main's HEAD as that
+version and runs every gate against it. On `pull_request` it refused, so a
+module PR whose CI ran between the pin landing on main and GHCR publishing it
+went red, and went red for good when GHCR published between the vendored run
+and parent main's run (iam-db#290). Those tests render the published parent,
+never the candidate, so nothing the candidate can change is excused."""
+
+
 def pytest_in_parent(budget: Budget, *arguments: str) -> subprocess.CompletedProcess:
     """`python3 -m pytest <PYTEST_ISOLATION> scripts/tests/ <arguments>` in the
     parent checkout's root, the command yadgarhq/chart's own CI runs (`ci.yaml`).
@@ -528,7 +543,8 @@ def pytest_in_parent(budget: Budget, *arguments: str) -> subprocess.CompletedPro
     `PYTHONPATH` is dropped (the workflow sets none since yaadgaar 655, but one
     pointing at the staged gate would let its module names shadow the
     parent's own; the child runs without `-E`), and so is every `PYTEST_*`
-    variable (`PYTEST_ADDOPTS`, `PYTEST_PLUGINS`). Any failure to RUN -- no
+    variable (`PYTEST_ADDOPTS`, `PYTEST_PLUGINS`). `GITHUB_EVENT_NAME` is set
+    to `PARENT_EVENT`, main's own context (yaadgaar 1562). Any failure to RUN -- no
     interpreter, no pytest, the budget spent -- comes back as a non-zero
     result, never an exception: nothing run is never a pass.
     """
@@ -537,6 +553,7 @@ def pytest_in_parent(budget: Budget, *arguments: str) -> subprocess.CompletedPro
         key: value for key, value in os.environ.items()
         if key != "PYTHONPATH" and not key.startswith("PYTEST_")
     }
+    environment["GITHUB_EVENT_NAME"] = PARENT_EVENT
     command = [interpreter, "-m", "pytest", *PYTEST_ISOLATION, "scripts/tests/", *arguments]
     try:
         return subprocess.run(

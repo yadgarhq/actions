@@ -1149,6 +1149,51 @@ def test_pytest_addopts_from_the_job_does_not_reach_the_parents_run(tmp_path):
     assert result.returncode == 1, result.stdout
 
 
+def test_the_parent_suite_runs_in_chart_mains_push_context_not_the_pull_requests(tmp_path):
+    """yaadgaar 1562: the checkout is yadgarhq/chart `main`, the tree chart's own CI
+    tests on a push. chart's `parent_at()` reads `GITHUB_EVENT_NAME` and, on a
+    `pull_request`, refuses a stamped pin not yet on GHCR instead of packaging
+    main's HEAD as it. The consumer's `pull_request` must not reach the suite."""
+    root = repository(tmp_path)
+    onboarded_with(
+        root,
+        "import os\n\ndef test_sees_mains_event():\n"
+        "    assert os.environ.get('GITHUB_EVENT_NAME') == 'push', os.environ.get('GITHUB_EVENT_NAME')\n",
+    )
+    result, _ = run(root, GITHUB_EVENT_NAME="pull_request")
+    assert result.returncode == 0, result.stdout
+    assert "::error::" not in result.stdout
+    assert "already fail" not in result.stdout  # green in its own right, not excused as main's
+
+
+def test_a_pin_published_between_the_two_runs_is_not_blamed_on_the_pull_request(tmp_path):
+    """yaadgaar 1562, iam-db#290 attempt 1: the vendored run refused the unpublished
+    pin on `pull_request`, GHCR published it before the parent-main run, so main
+    passed and 34 errors were named this PR's. The emulation below refuses exactly
+    as chart's `parent_at()` does, and only while vendored (the pin still
+    unpublished). In main's push context nothing refuses in either run."""
+    root = repository(tmp_path)
+    onboarded_with(
+        root,
+        VENDORED + "import os\n\ndef test_pinned():\n"
+        "    if vendored() and os.environ.get('GITHUB_EVENT_NAME') == 'pull_request':\n"
+        "        raise AssertionError('cannot pull yadgar 0.104.13, and it is not a version being cut')\n",
+    )
+    result, _ = run(root, GITHUB_EVENT_NAME="pull_request")
+    assert result.returncode == 0, result.stdout
+    assert "not a version being cut" not in result.stdout
+
+
+def test_a_genuine_vendored_failure_still_refuses_in_mains_push_context(tmp_path):
+    """The override moves chart's event and nothing else: a test red only with the
+    candidate vendored still refuses and is named."""
+    root = repository(tmp_path)
+    onboarded_with(root, FAILING_PARENT_TEST)
+    result, _ = run(root, GITHUB_EVENT_NAME="pull_request")
+    assert result.returncode == 1, result.stdout
+    assert "Failing tests:\n  scripts/tests/test_parent.py::test_the_gateway_route_still_renders\n" in result.stdout
+
+
 def test_the_parent_suite_runs_isolated_from_any_ini_and_cache():
     assert pre_pin_parent.PYTEST_ISOLATION == ["-p", "no:cacheprovider", "--rootdir=.", "--confcutdir=.", "-c", os.devnull]
 
