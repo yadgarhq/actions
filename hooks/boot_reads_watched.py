@@ -1095,50 +1095,172 @@ def import_problem(declared: str, files: list[Path]) -> str | None:
 #     `ValkeyConfig::watched_files` in src/cache.rs). The wrapper is followed
 #     one hop and no further.
 #
-# RESIDUAL, regex-level: a receiver is matched by its last identifier, so a
-# shadowed or re-bound name of the right spelling is not told apart, and a
-# wrapper is recognised by the `impl W` and the delegating call sitting in the
-# same production file, not by the delegation being inside that `impl`.
+# YAADGAAR 1545 closes four bypasses of that scan (ADR-1804: regex level, a
+# TIGHTENING per ADR-1898 -- every rule below only refuses more):
+#
+#   * A wrapper `W` counts only when the delegating call is inside `fn
+#     watched_files` of an `impl W` block, not anywhere in the same file.
+#   * A BARE call (`tls::watched_files`, `PoolConfig::watched_files`) counts only
+#     in a file that declares no local `mod`/`struct`/`enum`/`trait`/`type` of
+#     that name and imports nothing else under it (`use other::tls;`). The call
+#     spelled from the key's own path is never in doubt.
+#   * A receiver is typed by its own function (parameters, `let`), or, behind a
+#     `.`, by a `struct` field declaration. EVERY type found must be the key, the
+#     key spelled with its own path, or a delegating wrapper.
+#
+# RESIDUAL, regex-level, pinned by tests: a same-function rebind with no type
+# (`let pool = make();`), a glob import (`use crate::prelude::*;`) and two local
+# types of one name in different modules are not told apart. Three forms are
+# refused though sound, because accepting them cannot be shown safe here:
+# `self.watched_files()` inside `impl PoolConfig`, `Arc<PoolConfig>`, and
+# `pool::PoolConfig::watched_files` after `use yadgar_store::pool;`.
 # The consumer's assembly test holds what this scan cannot.
 _TYPE_PREFIX = r"(?:&\s*(?:'[A-Za-z_][A-Za-z0-9_]*\s+)?(?:mut\s+)?)?(?:Option\s*<\s*&?\s*)?"
+_PATH = rf"((?:{IDENT}\s*::\s*)*{IDENT})"
 
 
-def _key_call(key: str, accessor: str) -> re.Pattern[str]:
-    """The call form that names `key`'s accessor directly (no receiver type)."""
+def _key_call(key: str, accessor: str, qualified: bool = False) -> re.Pattern[str]:
+    """The call form that names `key`'s accessor directly (no receiver type).
+    `qualified`: only the form spelled from the key's own path."""
     parts = key.split("::")
     name = parts[-1]
     qualifier = r"\s*::\s*".join(re.escape(p) for p in parts[:-1])
     if name[:1].islower():
         # Module key: the module is the last segment, the crate its first.
         qualifier = re.escape(parts[0])
-    inner = rf"(?:(?:::\s*)?{qualifier}\s*::\s*)?"
+    inner = rf"(?:::\s*)?{qualifier}\s*::\s*"
+    if not qualified:
+        inner = rf"(?:{inner})?"
     return re.compile(
-        rf"(?<![A-Za-z0-9_:])(?:{inner})?{re.escape(name)}\s*::\s*{re.escape(accessor)}\b"
+        rf"(?<![A-Za-z0-9_:])(?:{inner}){re.escape(name)}\s*::\s*{re.escape(accessor)}\b"
     )
 
 
-def _receiver_types(code: str, receiver: str) -> set[str]:
-    """Type names `receiver` is declared with in `code`: `receiver: [&][mut]
-    [Option<]path::Type` or `let [mut] receiver = path::Type::..`."""
+def _shadows(text: str, key: str) -> bool:
+    """True when `text` gives the key's last segment another meaning: a local
+    item of that name, or a `use` that binds the name to another path. A bare
+    call in such a file need not be the library's."""
+    name = key.rsplit("::", 1)[1]
+    if re.search(rf"\b(?:mod|struct|enum|union|trait|type)\s+{re.escape(name)}\b", text):
+        return True
+    wanted = tuple(key.split("::"))
+    for statement in USE_STATEMENT.finditer(text):
+        for used, alias in _use_paths(statement.group(1)):
+            if used and (alias or used[-1]) == name and used != wanted:
+                return True
+    return False
+
+
+def _match_close(text: str, open_at: int) -> int:
+    """Offset just past the `}` matching the `{` at `open_at`, or len(text)."""
+    depth = 0
+    for i in range(open_at, len(text)):
+        if text[i] == "{":
+            depth += 1
+        elif text[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+    return len(text)
+
+
+def _body_open(text: str, start: int) -> int | None:
+    """Offset of the `{` that opens the item whose header starts at `start`, or
+    None if a `;` at bracket depth 0 ends it first."""
+    depth = 0
+    for i in range(start, len(text)):
+        c = text[i]
+        if c in "([":
+            depth += 1
+        elif c in ")]":
+            depth -= 1
+        elif depth <= 0 and c == "{":
+            return i
+        elif depth <= 0 and c == ";":
+            return None
+    return None
+
+
+def _items(text: str, header: re.Pattern[str]) -> list[tuple[int, int]]:
+    """(start, end) of every item whose header matches: header through its `}`."""
+    out = []
+    for m in header.finditer(text):
+        at = _body_open(text, m.end())
+        if at is not None:
+            out.append((m.start(), _match_close(text, at)))
+    return out
+
+
+def _receiver_types(code: str, receiver: str, fields_only: bool = False) -> set[str]:
+    """Type paths `receiver` is declared with in `code`: `receiver: [&][mut]
+    [Option<]path::Type` or (not `fields_only`) `let [mut] receiver =
+    path::Type::..`. The path is kept, whitespace removed."""
     types = set()
     r = re.escape(receiver)
-    for m in re.finditer(
-        rf"(?<![A-Za-z0-9_]){r}\s*:\s*{_TYPE_PREFIX}(?:{IDENT}\s*::\s*)*({IDENT})\b", code
-    ):
-        types.add(m.group(1))
-    for m in re.finditer(
-        rf"\blet\s+(?:mut\s+)?{r}\s*=\s*(?:{IDENT}\s*::\s*)*({IDENT})\s*::", code
-    ):
-        types.add(m.group(1))
+    for m in re.finditer(rf"(?<![A-Za-z0-9_]){r}\s*:\s*{_TYPE_PREFIX}{_PATH}(?![A-Za-z0-9_:])", code):
+        types.add(re.sub(r"\s+", "", m.group(1)))
+    if not fields_only:
+        for m in re.finditer(rf"\blet\s+(?:mut\s+)?{r}\s*=\s*{_PATH}\s*::", code):
+            types.add(re.sub(r"\s+", "", m.group(1)))
     return types
 
 
-def _is_wrapper(name: str, direct: re.Pattern[str], files: list[Path]) -> bool:
+_FN_HEADER = re.compile(rf"\bfn\s+{IDENT}")
+_STRUCT_HEADER = re.compile(rf"\bstruct\s+{IDENT}")
+
+
+def _calls(file_text: str, declared: str, accessor: str, fragment: str | None = None) -> bool:
+    """A call of `declared`'s accessor in `fragment` (default: the whole file):
+    the bare form only when the FILE does not shadow the name."""
+    pattern = _key_call(declared, accessor, qualified=_shadows(file_text, declared))
+    return bool(pattern.search(file_text if fragment is None else fragment))
+
+
+def _is_wrapper(name: str, declared: str, accessor: str, files: list[Path]) -> bool:
+    """A local type `name` whose `impl` has an `fn <accessor>` delegating to the
+    declared key's accessor."""
     impl = re.compile(rf"\bimpl(?:\s*<[^>]*>)?\s+{re.escape(name)}\b")
+    accessor_fn = re.compile(rf"\bfn\s+{re.escape(accessor)}\b")
     for path in files:
         text = production_code(path)
-        if impl.search(text) and direct.search(text):
+        for start, end in _items(text, impl):
+            block = text[start:end]
+            for fs, fe in _items(block, accessor_fn):
+                if _calls(text, declared, accessor, block[fs:fe]):
+                    return True
+    return False
+
+
+def _receiver_folds(
+    texts: list[str], declared: str, accessor: str, files: list[Path]
+) -> bool:
+    """Some `recv.<accessor>()` whose receiver's every declared type is the key
+    or a delegating wrapper."""
+    name = declared.rsplit("::", 1)[1]
+
+    def fits(type_path: str) -> bool:
+        t = type_path.lstrip(":")
+        if t in (name, declared):
             return True
+        return _is_wrapper(t.rsplit("::", 1)[-1], declared, accessor, files)
+
+    call = re.compile(rf"({IDENT})\s*\.\s*{re.escape(accessor)}\b")
+    for text in texts:
+        fns = _items(text, _FN_HEADER)
+        for m in call.finditer(text):
+            if text[: m.start()].rstrip().endswith("."):
+                fields = "\n".join(
+                    t[s:e] for t in texts for s, e in _items(t, _STRUCT_HEADER)
+                )
+                types = _receiver_types(fields, m.group(1), fields_only=True)
+            else:
+                inside = [(s, e) for s, e in fns if s <= m.start() < e]
+                if not inside:
+                    continue
+                start, end = max(inside)  # innermost: the latest-starting one
+                types = _receiver_types(text[start:end], m.group(1))
+            if types and all(fits(t) for t in types):
+                return True
     return False
 
 
@@ -1146,16 +1268,13 @@ def fold_problems(declared: str, accessor: str, files: list[Path]) -> list[str]:
     """Why the watch-set files do not fold the DECLARED PATHS library's files in,
     or []. Production code only: strings and comments blanked, `#[cfg(test)]`
     spans emptied, the same view Side A and Side B already use."""
-    code = "\n".join(production_code(path) for path in rotate_files())
+    texts = [production_code(path) for path in rotate_files()]
+    code = "\n".join(texts)
     name = declared.rsplit("::", 1)[1]
-    direct = _key_call(declared, accessor)
-    folded = bool(direct.search(code))
+    folded = any(_calls(text, declared, accessor) for text in texts)
     if not folded and not name[:1].islower():
-        for m in re.finditer(rf"({IDENT})\s*\.\s*{re.escape(accessor)}\b", code):
-            types = _receiver_types(code, m.group(1))
-            if name in types or any(_is_wrapper(t, direct, files) for t in types):
-                folded = True
-                break
+        usable = [text for text in texts if not _shadows(text, declared)]
+        folded = _receiver_folds(usable, declared, accessor, files)
     problems = []
     if not folded:
         shape = f"`{name}::{accessor}`" if not name[:1].islower() else f"`{name}::{accessor}(..)`"
