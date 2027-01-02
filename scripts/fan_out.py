@@ -645,6 +645,15 @@ class RefMoved(Refusal):
     """
 
 
+SKIPPED = ("unclassified", "empty")  # a notice each; the run stays green
+
+
+class Empty(Refusal):
+    """The repository has no commits: GitHub answers 409 "Git Repository is
+    empty" (yaadgaar 1564, yadgarhq/backup-tools). There is no base to adopt
+    on, so the row is skipped with a notice, not an error."""
+
+
 SWAP_REF = ("mutation($repo:ID!,$updates:[RefUpdate!]!)"
             "{updateRefs(input:{repositoryId:$repo,refUpdates:$updates}){clientMutationId}}")
 
@@ -828,6 +837,13 @@ def run(client, owner, tag, classes, live, manifest_text=None):
             row["status"] = "exempt"
             continue
         names = class_of(meta["topics"], classes["topic_prefix"])
+        if not names and meta["name"] not in classes.get("private_consumers", {}):
+            # YAADGAAR 1564. A consumer is found by its class topic (ADR-0982);
+            # with none it is not a consumer. Skipped with a notice, not an error.
+            # A `private_consumers` entry says it IS one, so it falls through to
+            # the error below (review of actions#319).
+            row.update(status="unclassified", note="no class topic, so not a consumer (ADR-0982)")
+            continue
         if len(names) != 1:
             row.update(status="error", note=f"{len(names)} class topics, need exactly one")
             continue
@@ -853,6 +869,8 @@ def run(client, owner, tag, classes, live, manifest_text=None):
             one(client, owner, meta, names[0], tag, classes, live, row)
         except Unverified:
             raise
+        except Empty:
+            row.update(status="empty", note="an empty repository (no commits), nothing to adopt")
         except Refusal as refusal:
             row.update(status="error", note=str(refusal))
     return rows, 1 if any(r["status"] == "error" for r in rows) else 0
@@ -872,7 +890,7 @@ def annotation(text):
 
 
 def report(rows, tag, live):
-    consumers = [r for r in rows if r["status"] not in ("archived", "exempt")]
+    consumers = [r for r in rows if r["status"] not in ("archived", "exempt") + SKIPPED]
     at = [r for r in consumers if r["status"] == "adopted"]
     out = [
         f"## actions fan-out to `{tag}` — {'LIVE' if live else 'DRY RUN (no writes)'}",
@@ -950,6 +968,8 @@ class Gh:
         if done.returncode != 0:
             if missing_ok and "HTTP 404" in done.stderr:
                 return None
+            if "HTTP 409" in done.stderr and "Git Repository is empty" in done.stderr:
+                raise Empty(f"gh api {' '.join(args)}: {done.stderr.strip()[:300]}")
             raise Refusal(f"gh api {' '.join(args)}: {done.stderr.strip()[:300]}")
         return done.stdout
 
@@ -1124,6 +1144,19 @@ def outcomes(rows, owner):
     return lines
 
 
+def notices(rows, owner):
+    """One `::notice::` per skipped repository (yaadgaar 1564). The note is
+    this script's own text, never consumer text."""
+    lines = []
+    for r in rows:
+        if r["status"] in SKIPPED:
+            text = annotation(f"{owner}/{r['repo']}: skipped: {r['note']}")
+            while "::" in text:  # `annotation` leaves `::` behind in `:::`
+                text = text.replace("::", ": :")
+            lines.append("::notice::" + text)
+    return lines
+
+
 def output(key, value):
     path = os.environ.get("GITHUB_OUTPUT")
     if path:
@@ -1223,6 +1256,8 @@ def main(argv):
     summary(report(rows, tag, args.live))
     print(f"{len(rows)} repositories reported to the step summary ({'live' if args.live else 'dry'}).")
     for line in outcomes(rows, args.owner):
+        print(line)
+    for line in notices(rows, args.owner):
         print(line)
     for r in rows:
         if r["status"] == "error":

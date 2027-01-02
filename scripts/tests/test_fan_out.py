@@ -611,9 +611,8 @@ def by_repo(rows):
     return {r["repo"]: r for r in rows}
 
 
-def test_enumeration_skips_archived_exempts_actions_and_errors_on_zero_or_two_topics():
+def test_enumeration_skips_archived_exempts_actions_and_errors_on_two_topics():
     repos = estate()
-    repos["stray"] = {"topics": ["yadgar-deployable"], "branches": {}, "commits": {}}
     repos["double"] = {"topics": ["yadgar-class-base", "yadgar-class-chart"],
                        "branches": {}, "commits": {}}
     repos["unknown"] = {"topics": ["yadgar-class-nope"], "branches": {}, "commits": {}}
@@ -622,12 +621,109 @@ def test_enumeration_skips_archived_exempts_actions_and_errors_on_zero_or_two_to
     got = by_repo(rows)
     assert got["deploy"]["status"] == "archived"
     assert got["actions"]["status"] == "exempt"
-    for bad in ("stray", "double", "unknown"):
+    for bad in ("double", "unknown"):
         assert got[bad]["status"] == "error", bad
     assert code == 1
     touched = {repo for repo, _, _ in gh.reads}
-    assert not touched & {"stray", "double", "unknown", "deploy"}
+    assert not touched & {"double", "unknown", "deploy"}
     assert gh.writes == []
+
+
+def test_a_repository_with_no_class_topic_is_skipped_and_the_run_stays_green():
+    # yaadgaar 1564. A consumer is found by its class topic (ADR-0982), so a
+    # repository with none is not a consumer: yadgarhq/seeds reddened every tag.
+    repos = estate()
+    repos["stray"] = {"topics": ["yadgar-deployable"], "branches": {}, "commits": {}}
+    gh = Fake(repos, forbid_writes=True)
+    rows, code = fan_out.run(gh, "yadgarhq", "v1.35.0", CLASSES, live=False)
+    row = by_repo(rows)["stray"]
+    assert row["status"] == "unclassified"
+    assert "no class topic" in row["note"]
+    assert code == 0
+    assert not [r for r in gh.reads if r[0] == "stray"]
+
+
+def test_an_attested_private_consumer_that_loses_its_class_topic_still_reddens_the_run():
+    # Review of actions#319: a `private_consumers` entry is a reviewed claim
+    # that the repository IS a consumer, so no topic there is drift, not a skip.
+    repos = estate()
+    repos["secret"] = {"topics": [], "private": True, "branches": {}, "commits": {}}
+    classes = json.loads(json.dumps(CLASSES))
+    classes["private_consumers"]["secret"] = {"rev": "v1.35.0"}
+    rows, code = fan_out.run(Fake(repos, forbid_writes=True), "yadgarhq", "v1.35.0",
+                             classes, live=False)
+    assert by_repo(rows)["secret"]["status"] == "error"
+    assert code == 1
+
+
+def test_a_notice_carries_no_workflow_command_even_from_a_triple_colon():
+    rows = [{"repo": "x:::y", "status": "empty", "note": "a:::b"}]
+    (line,) = fan_out.notices(rows, "yadgarhq")
+    assert line.startswith("::notice::")
+    assert "::" not in line[len("::notice::"):]
+
+
+class EmptyRepo(Fake):
+    """`empty` answers as GitHub does for a repository with no commits."""
+
+    def branch_sha(self, owner, repo, branch):
+        if repo == "empty":
+            raise fan_out.Empty("gh: Git Repository is empty. (HTTP 409)")
+        return super().branch_sha(owner, repo, branch)
+
+
+def test_an_empty_repository_is_skipped_and_the_run_stays_green():
+    # yaadgaar 1564: yadgarhq/backup-tools has no commits, so its ref read is a 409.
+    repos = estate()
+    repos["empty"] = {"topics": ["yadgar-class-base"], "branches": {}, "commits": {}}
+    rows, code = fan_out.run(EmptyRepo(repos, forbid_writes=True), "yadgarhq", "v1.35.0",
+                             CLASSES, live=False)
+    row = by_repo(rows)["empty"]
+    assert row["status"] == "empty"
+    assert "no commits" in row["note"]
+    assert code == 0
+
+
+def test_any_other_refusal_on_a_consumer_still_reddens_the_run():
+    class Broken(Fake):
+        def branch_sha(self, owner, repo, branch):
+            if repo == "empty":
+                raise fan_out.Refusal("gh: Server Error (HTTP 502)")
+            return super().branch_sha(owner, repo, branch)
+
+    repos = estate()
+    repos["empty"] = {"topics": ["yadgar-class-base"], "branches": {}, "commits": {}}
+    rows, code = fan_out.run(Broken(repos, forbid_writes=True), "yadgarhq", "v1.35.0",
+                             CLASSES, live=False)
+    assert by_repo(rows)["empty"]["status"] == "error"
+    assert code == 1
+
+
+@pytest.mark.parametrize("stderr, empty", [
+    ("gh: Git Repository is empty. (HTTP 409)", True),
+    ("gh: Conflict (HTTP 409)", False),
+    ("gh: Git Repository is empty. (HTTP 500)", False),
+])
+def test_the_real_client_names_only_an_empty_repository_409_empty(monkeypatch, stderr, empty):
+    def fake_run(argv, **kwargs):
+        return subprocess.CompletedProcess(argv, 1, "", stderr)
+
+    monkeypatch.setattr(fan_out.subprocess, "run", fake_run)
+    with pytest.raises(fan_out.Refusal) as raised:
+        fan_out.Gh().branch_sha("yadgarhq", "backup-tools", "main")
+    assert isinstance(raised.value, fan_out.Empty) is empty
+
+
+def test_skipped_repositories_get_a_notice_and_nothing_else_does():
+    rows = [
+        {"repo": "seeds", "status": "unclassified", "note": "no class topic"},
+        {"repo": "backup-tools", "status": "empty", "note": "no commits"},
+        {"repo": "docs", "status": "error", "note": "boom"},
+        {"repo": "chart", "status": "adopted", "note": ""},
+    ]
+    lines = fan_out.notices(rows, "yadgarhq")
+    assert lines == ["::notice::yadgarhq/seeds: skipped: no class topic",
+                     "::notice::yadgarhq/backup-tools: skipped: no commits"]
 
 
 def test_a_private_consumer_with_no_private_consumers_entry_reds_the_run():
