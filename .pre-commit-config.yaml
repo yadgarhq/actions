@@ -177,6 +177,12 @@ repos:
         pass_filenames: false
         always_run: true
         files: ^scripts/
+        # CI ONLY (yaadgaar 1570; Max, 2027-01-02: the full suites run on the
+        # GitHub runners, not on every local commit). `ci / precommit` runs
+        # `pre-commit run --all-files --hook-stage manual`, so this hook still
+        # gates every pull request. Run it by hand with
+        # `pre-commit run pytest-scripts --all-files --hook-stage manual`.
+        stages: [manual]
       # LEDGER 649. The helm the estate renders with is ONE constant with three
       # copies — `precommit` and `portability` in `ci-pr.yaml`, `chart` in
       # `ci-release.yaml` — and until this hook nothing compared them. Ledger 635
