@@ -170,10 +170,11 @@ def nothing_asks_estate_for_a_verdict(jobs):
 
 def test_nothing_asks_estate_for_a_verdict():
     jobs = real_jobs()
-    # NOT VACUOUS: the scan must see the two mints that remain (`parent`'s,
-    # scoped to `chart`, and the nudge's, scoped to `argocd`). A file that
-    # parsed into no steps would otherwise pass.
-    assert [repositories_of(s) for s in mint_steps(jobs)] == [["chart"], ["argocd"]]
+    # NOT VACUOUS: the scan must see the three mints that remain (`parent`'s,
+    # scoped to `chart`, the nudge's, scoped to `argocd`, and the proto nudge's,
+    # scoped to `actions`, yaadgaar 1555). A file that parsed into no steps
+    # would otherwise pass.
+    assert [repositories_of(s) for s in mint_steps(jobs)] == [["chart"], ["argocd"], ["actions"]]
     assert nothing_asks_estate_for_a_verdict(jobs)
 
 
@@ -475,8 +476,9 @@ def secret_key_violations(jobs):
 def test_the_private_key_is_read_only_by_mints_and_cred():
     jobs = real_jobs()
     assert secret_key_violations(jobs) == []
-    # NOT VACUOUS: two mints and two cred steps do read it.
-    assert json.dumps(jobs).count("secrets.RELEASE_APP_PRIVATE_KEY") == 4
+    # NOT VACUOUS: three mints and three cred steps do read it (yaadgaar 1555
+    # added the proto nudge's pair).
+    assert json.dumps(jobs).count("secrets.RELEASE_APP_PRIVATE_KEY") == 6
 
 
 def test_mutation_the_private_key_read_elsewhere_reddens():
