@@ -64,16 +64,16 @@ def test_every_plan_row_is_accounted_for():
     # rows and the seven-row `heat` table; audit P5 added the 54-row `audit` and 69-row
     # `audit-db` tables, gateway `sourceAddress.trustedProxyCidrs` and two iam
     # `authEvents.*` rows; agent-prompt, block P6 added the `agent-prompt`, `agent-prompt-db`,
-    # `block` and `block-db` tables and 21 gateway rows, 9 more `chart` rows; yaadgaar 1324 added 14 gateway, 2 `memory-db` and 8 `chart` rows; yaadgaar 1273 added 53 `heat` rows and yaadgaar 1325 removed the gateway `projectValidation.mode` row; yaadgaar 1273 and 1048 step 7 added the 68-row `heat-db` table and three `chart` rows; recall P6 added the 70-row `recall`, 56-row `rank` and 56-row `embed` tables and nine gateway `recall.*` rows; adr S3 (yaadgaar 1408) added the 70-row `adr-db` table; yaadgaar 1431 added the 47-row `adr` table; yaadgaar 1432 added the two `memory-db` `retention.*` rows; yaadgaar 1436 added seven gateway `adr.*` rows and yaadgaar 1434 the eight-row `memory` table; yaadgaar 1149 grew the `memory` table by 70 rows; wiki P7 (yaadgaar 779) added the 65-row `wiki-db` and 72-row `wiki` tables and four gateway `wiki.*` rows). A row the parser cannot read
+    # `block` and `block-db` tables and 21 gateway rows, 9 more `chart` rows; yaadgaar 1324 added 14 gateway, 2 `memory-db` and 8 `chart` rows; yaadgaar 1273 added 53 `heat` rows and yaadgaar 1325 removed the gateway `projectValidation.mode` row; yaadgaar 1273 and 1048 step 7 added the 68-row `heat-db` table and three `chart` rows; recall P6 added the 70-row `recall`, 56-row `rank` and 56-row `embed` tables and nine gateway `recall.*` rows; adr S3 (yaadgaar 1408) added the 70-row `adr-db` table; yaadgaar 1431 added the 47-row `adr` table; yaadgaar 1432 added the two `memory-db` `retention.*` rows; yaadgaar 1436 added seven gateway `adr.*` rows and yaadgaar 1434 the eight-row `memory` table; yaadgaar 1149 grew the `memory` table by 70 rows; wiki P7 (yaadgaar 779) added the 65-row `wiki-db` and 72-row `wiki` tables and four gateway `wiki.*` rows; yaadgaar 1170 step 3 removed the `memory-db` `projectValidation.mode` row). A row the parser cannot read
     # is an error, never a dropped row.
     rows = required_knobs.rows(FIXTURE.read_text(encoding="utf-8"))
-    assert len(rows) == 1932
+    assert len(rows) == 1931
     by_section = {}
     for section, _, _ in rows:
         by_section[section] = by_section.get(section, 0) + 1
     assert by_section == {
         "gateway": 148, "iam": 69, "iam-db": 63, "task": 46, "task-db": 65,
-        "project": 46, "project-db": 64, "tag": 60, "tag-db": 64, "memory-db": 68, "memory": 80,
+        "project": 46, "project-db": 64, "tag": 60, "tag-db": 64, "memory-db": 67, "memory": 80,
         "heat": 60, "heat-db": 68, "audit": 54, "audit-db": 69,
         "agent-prompt": 47, "agent-prompt-db": 68, "block": 47, "block-db": 70, "adr-db": 70, "adr": 47, "recall": 70, "rank": 56, "embed": 59, "wiki-db": 65, "wiki": 72, "platform": 163, "chart": 49, "seeder": 25,
     }
@@ -248,7 +248,9 @@ def test_the_unlisted_gateway_and_chart_leaves_of_1324_are_classified():
     ):
         assert key in gateway["default_ok"], key
     assert "projectValidation.orgGrants" in charts["memory-db"]["required"]
-    assert "projectValidation.mode" in charts["memory-db"]["default_ok"]  # ADR-1894: deprecated and ignored
+    # yaadgaar 1170 step 3: memory-db#69 removed the key from the memory-db chart, so it has no row.
+    memory_db = charts["memory-db"]
+    assert "projectValidation.mode" not in memory_db["required"] + memory_db["default_ok"]
     parent = charts["yadgar"]
     assert "memory-db.projectValidation.orgGrants" in parent["required"]
     # yaadgaar 1170 step 2: chart#178 removed the key from the parent values, so it has no row.
@@ -268,7 +270,7 @@ def test_the_removed_gateway_key_and_every_heat_leaf_of_1325_and_1273_are_classi
     assert "projectValidation.mode" not in gateway["required"] + gateway["default_ok"]
     assert "projectValidation.orgGrants" in gateway["required"]
     assert "projectValidation.registryPollSeconds" in gateway["default_ok"]
-    assert "projectValidation.mode" in charts["memory-db"]["default_ok"]  # yaadgaar 1170, ADR-1894: deprecated and ignored
+    assert "projectValidation.mode" not in charts["memory-db"]["required"] + charts["memory-db"]["default_ok"]  # yaadgaar 1170 step 3
     heat = charts["heat"]
     assert heat["required"] == sorted([
         "decay.factor", "heatDb.enabled", "heatDb.host", "heatDb.tls.caSecret", "heatDb.tls.enabled",
