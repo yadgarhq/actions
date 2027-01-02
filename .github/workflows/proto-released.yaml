@@ -1,0 +1,100 @@
+name: proto-released
+
+# YAADGAAR 1555, ADR-0561: A PROTO RELEASE PROPOSES ITS OWN ADOPTION AT ONCE.
+#
+# `yadgarhq/proto` cuts a tag; its release runs `ci-release.yaml`, whose
+# `proto-repin-nudge` job dispatches this workflow with `dry_run: false`. This
+# finds every proto consumer by `PROTO_VERSION` (ADR-0982: never a list) and
+# dispatches each consumer's own `repin.yaml` caller, whose `proto` job opens
+# the `proto-pin/<tag>` pull request. The daily cron stays the backstop.
+#
+# WHY A SECOND WORKFLOW AND NOT A JOB IN ci-release.yaml. Every mint there must
+# name a literal `repositories:` (`test_ci_release_no_argocd_write.py`), so it
+# cannot mint for a list it found. It names `actions`; this mints for the list.
+#
+# DISCOVERY ON `GITHUB_TOKEN`, WHICH SEES PUBLIC REPOSITORIES ONLY. The one
+# owner-wide App mint the estate allows is the fan-out's metadata lister
+# (ADR-0987), and metadata cannot read `PROTO_VERSION`. `scripts/
+# proto_released.py` says why that gap is acceptable today.
+#
+# ONE APP TOKEN, scoped by `repositories:` to the consumers found, with
+# `actions: write` and nothing else: the minimum `POST .../actions/workflows/
+# {id}/dispatches` accepts. A dry run mints nothing.
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "list the consumers and dispatch nothing (live also needs main)"
+        type: boolean
+        default: true
+      tag:
+        description: "the proto tag released (informational; each consumer computes its own target)"
+        type: string
+        default: ""
+
+permissions: {}
+
+concurrency:
+  group: proto-released
+  cancel-in-progress: false
+
+jobs:
+  dispatch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read # the checkout of this repository; the listing reads public repositories
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: live or dry
+        id: mode
+        env:
+          EVENT: ${{ github.event_name }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          REF: ${{ github.ref }}
+        run: python3 -E -s scripts/proto_released.py mode
+
+      # Untrusted until this passes: strict ^vN.N.N$ or empty.
+      - name: check the tag
+        env:
+          TAG: ${{ inputs.tag }}
+        run: python3 -E -s scripts/proto_released.py check-tag -- "$TAG"
+
+      - name: which repositories consume proto
+        id: enumerate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OWNER: ${{ github.repository_owner }}
+        run: python3 -E -s scripts/proto_released.py enumerate --owner "$OWNER" --out "$RUNNER_TEMP/consumers.json"
+
+      # An empty `repositories:` beside `owner:` mints for EVERY repository, so
+      # an empty list skips the mint, as does a dry run.
+      - name: mint the token that dispatches the consumers' repin
+        id: app
+        if: steps.mode.outputs.live == 'true' && steps.enumerate.outputs.repos != ''
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ secrets.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.enumerate.outputs.repos }}
+          permission-actions: write
+
+      - name: dispatch
+        id: dispatch
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          LIVE: ${{ steps.mode.outputs.live }}
+          REPOS: ${{ steps.enumerate.outputs.repos }}
+          OWNER: ${{ github.repository_owner }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          args=(dispatch --owner "$OWNER" --consumers "$RUNNER_TEMP/consumers.json" --tag "$TAG")
+          if [ "$LIVE" = true ] && [ -n "$REPOS" ]; then
+            args+=(--live)
+          fi
+          python3 -E -s scripts/proto_released.py "${args[@]}"

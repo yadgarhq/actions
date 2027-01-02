@@ -90,7 +90,8 @@ SETS_PYTHON = re.compile(
 # one file must not hide behind the count of another. `seed-declaration.yaml`
 # joined in yaadgaar 656: it is a `workflow_call`, so it runs in consumers.
 # `cnpg-postgresql-image.yaml` joined scanned from its first commit (yaadgaar 1129),
-# and `cnpg-base-refresh.yaml` from its own (yaadgaar 1158).
+# and `cnpg-base-refresh.yaml` from its own (yaadgaar 1158), and
+# `proto-released.yaml` from its own (yaadgaar 1555).
 MIN_SITES = {
     "ci-pr.yaml": 20,
     "base-images.yaml": 2,
@@ -100,6 +101,7 @@ MIN_SITES = {
     "cnpg-postgresql-image.yaml": 3,
     "estate-runner-image.yaml": 3,
     "fan-out.yaml": 7,
+    "proto-released.yaml": 4,
     "repin.yaml": 11,
     "rust-bump.yaml": 5,
     "seed-declaration.yaml": 3,
