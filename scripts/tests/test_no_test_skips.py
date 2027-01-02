@@ -1292,3 +1292,127 @@ def test_the_default_root_is_the_working_directory(tmp_path):
     assert "tests/suite.rs" in result.stderr
     assert ".claude" not in result.stdout + result.stderr
     assert "1 ignored attributes" in result.stderr
+
+
+# --------------------------------------------------------------------------
+# YAADGAAR 1570 — a hook whose `stages` leaves out `manual` leaves CI.
+# --------------------------------------------------------------------------
+#
+# `ci-pr.yaml`'s precommit job runs `pre-commit run --all-files --hook-stage
+# manual`. A hook with no `stages` runs in every stage, so it runs there. A
+# hook (or `default_stages`) that names stages WITHOUT `manual` never runs in
+# CI, and its tests stop running with nothing red. Measured 2027-01-02 across
+# every unarchived yadgarhq repository: each `stages` line reads
+# `[manual]`, and none declares `default_stages`.
+
+PRECOMMIT_FLOW_NO_MANUAL = """\
+repos:
+  - repo: local
+    hooks:
+      - id: pytest-scripts
+        name: pytest scripts/tests
+        language: python
+        entry: pytest scripts/tests/ -q
+        stages: [pre-commit]
+"""
+
+PRECOMMIT_BLOCK_NO_MANUAL = """\
+repos:
+  - repo: local
+    hooks:
+      - id: pytest-scripts
+        name: pytest scripts/tests
+        language: python
+        entry: pytest scripts/tests/ -q
+        stages:
+          - pre-commit
+          - pre-push
+"""
+
+PRECOMMIT_DEFAULT_NO_MANUAL = """\
+default_stages: [pre-commit, pre-push]
+repos:
+  - repo: local
+    hooks:
+      - id: pytest-scripts
+        name: pytest scripts/tests
+        language: python
+        entry: pytest scripts/tests/ -q
+"""
+
+PRECOMMIT_MANUAL_ONLY = """\
+repos:
+  - repo: local
+    hooks:
+      - id: pytest-scripts
+        name: pytest scripts/tests
+        language: python
+        entry: pytest scripts/tests/ -q
+        stages: [manual]
+"""
+
+PRECOMMIT_BLOCK_WITH_MANUAL = """\
+default_stages:
+  - pre-commit
+  - manual
+repos:
+  - repo: local
+    hooks:
+      - id: pytest-scripts
+        name: pytest scripts/tests
+        language: python
+        entry: pytest scripts/tests/ -q
+        stages:
+          - pre-push
+          - manual
+"""
+
+PRECOMMIT_NO_STAGES = """\
+repos:
+  - repo: local
+    hooks:
+      - id: pytest-scripts
+        name: pytest scripts/tests
+        language: python
+        entry: pytest scripts/tests/ -q
+"""
+
+
+@pytest.mark.parametrize(
+    "config, key",
+    [
+        (PRECOMMIT_FLOW_NO_MANUAL, "stages"),
+        (PRECOMMIT_BLOCK_NO_MANUAL, "stages"),
+        (PRECOMMIT_DEFAULT_NO_MANUAL, "default_stages"),
+    ],
+    ids=["flow", "block", "default_stages"],
+)
+def test_stages_without_manual_is_refused(tmp_path, config, key):
+    root = tree(tmp_path, {".pre-commit-config.yaml": config, "ci.yaml": CALLS_SHARED})
+    proc = run(root)
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert ".pre-commit-config.yaml:" in proc.stderr
+    assert f"`{key}`" in proc.stderr
+    assert "--hook-stage manual" in proc.stderr
+
+
+@pytest.mark.parametrize(
+    "config",
+    [PRECOMMIT_MANUAL_ONLY, PRECOMMIT_BLOCK_WITH_MANUAL, PRECOMMIT_NO_STAGES],
+    ids=["manual-only", "block-with-manual", "no-stages"],
+)
+def test_stages_that_keep_manual_are_accepted(tmp_path, config):
+    root = tree(tmp_path, {".pre-commit-config.yaml": config, "ci.yaml": CALLS_SHARED})
+    proc = run(root)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_a_nested_pre_commit_config_is_not_judged(tmp_path):
+    # Only the repository's own root config is what `ci / precommit` runs; a
+    # fixture config under a test directory is data, not this repository's hooks.
+    root = tree(
+        tmp_path,
+        {"fixtures/.pre-commit-config.yaml": PRECOMMIT_FLOW_NO_MANUAL, "ci.yaml": CALLS_SHARED},
+    )
+    proc = run(root)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
