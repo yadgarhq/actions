@@ -2,8 +2,8 @@
   "source": {
     "repository": "yadgarhq/docs",
     "path": "plans/adr-0705-knob-classification.md",
-    "commit": "4c4d5ca463670783050a4ccdbd2a8cd281fb4f68",
-    "sha256": "22b57c2644f92ab2528518f7d622f9bd1926bdc192e511f01595b189f4e59825"
+    "commit": "e407c5d3d7368ac39a7d130a2590dcc26be1de43",
+    "sha256": "2bc1d212c8e7b28b6990580540494850f64f8d30262d38ebdfcdeb4e7ebbb1d9"
   },
   "charts": {
     "adr": {
@@ -1167,7 +1167,6 @@
         "image.digest",
         "image.tag",
         "preStopSleepSeconds",
-        "projectValidation.mode",
         "replicaCount",
         "resources.limits.memory",
         "resources.requests.cpu",
