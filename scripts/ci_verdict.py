@@ -1058,8 +1058,11 @@ def blob_url(repo, sha):
     return f"https://api.github.com/repos/{repo}/git/blobs/{sha}"
 
 
-def compared_file(compare):
-    """The one changed file of a compare response, and the merge base, or refuse."""
+def compared_file(compare, one_line=True):
+    """The one changed file of a compare response, and the merge base, or refuse.
+
+    `one_line=False` (the sweeper's rendered-class arm, yaadgaar 1563) drops
+    the one-added-one-deleted test; the caller then proves the whole file."""
     files = compare.get("files")
     if not isinstance(files, list) or len(files) != 1:
         count = len(files) if isinstance(files, list) else "no"
@@ -1071,7 +1074,7 @@ def compared_file(compare):
         raise Refused(f"{config_only.CONFIG} was renamed from {f.get('previous_filename')!r}.")
     if not isinstance(f.get("patch"), str) or not f["patch"]:
         raise Refused("the compare response carries no patch, so it was truncated.")
-    if f.get("additions") != 1 or f.get("deletions") != 1:
+    if one_line and (f.get("additions") != 1 or f.get("deletions") != 1):
         raise Refused(
             f"the patch adds {f.get('additions')} and deletes {f.get('deletions')} "
             f"lines, not one of each."
