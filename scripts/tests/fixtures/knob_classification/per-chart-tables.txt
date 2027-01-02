@@ -1,8 +1,8 @@
 source-repository: yadgarhq/docs
 source-path: plans/adr-0705-knob-classification.md
-source-commit: 4c4d5ca463670783050a4ccdbd2a8cd281fb4f68
-source-sha256: 22b57c2644f92ab2528518f7d622f9bd1926bdc192e511f01595b189f4e59825
-source-lines: 128-2208
+source-commit: e407c5d3d7368ac39a7d130a2590dcc26be1de43
+source-sha256: 2bc1d212c8e7b28b6990580540494850f64f8d30262d38ebdfcdeb4e7ebbb1d9
+source-lines: 130-2209
 
 ## Per-chart tables
 
@@ -744,7 +744,6 @@ source-lines: 128-2208
 | `networkPolicy.scrapeFrom.namespace`          | R-a        | scrape namespace (networkpolicy.yaml:122)                                                                                                                                                                                                       | required (no default)                                                               |
 | `image.digest`                                | OK         | optional (deployment.yaml:172)                                                                                                                                                                                                                  | required (no default)                                                               |
 | `server.limits.maxConnectionAgeSeconds`       | OK         | runtime tuning (deployment.yaml:348)                                                                                                                                                                                                            | default `1800` + schema `required` (default still satisfies it)                     |
-| `projectValidation.mode`                      | OK         | deprecated and ignored: memory-db#38 (`5f9fd03`) makes it optional and untyped and nothing renders PROJECT_VALIDATION_MODE; the arm is on iff `orgGrants` is `enforcing`; a later step deletes the key (ADR-1894, yaadgaar #1170)               | optional, ignored                                                                   |
 | `projectValidation.orgGrants`                 | R-a        | authorisation: the binary reads PROJECT_VALIDATION_ORG_GRANTS with no default; the PROJECT read arm is on only when it is `enforcing` (ADR-1672, ADR-1894; deployment.yaml:329, render-checks.yaml:676)                                         | required (no default)                                                               |
 | `retention.claimDays`                         | R-b        | D9 claim replay window: a wrong-but-valid short window prunes claims early, so a late retry of the same key writes a duplicate (BGQ2 (b), ADR-1841); end state schema `required` (ADR-1851 step 3), no `values.yaml` key (deployment.yaml:280)  | required (no default)                                                               |
 | `retention.tombstoneDays`                     | R-b        | tombstone erase: a wrong-but-valid short value hard-deletes soft-deleted rows early (ADR-1721); end state schema `required` (ADR-1851 step 3), no `values.yaml` key (deployment.yaml:284)                                                       | required (no default)                                                               |
