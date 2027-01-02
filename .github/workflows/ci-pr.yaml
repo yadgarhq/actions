@@ -122,6 +122,11 @@ jobs:
       # nothing downstream read it until now.
       chart: ${{ steps.d.outputs.chart }}
       proto: ${{ steps.d.outputs.proto }}
+      # YAADGAAR 1551: a system protoc is needed when PROTO_VERSION pins the
+      # contract OR when Cargo.lock lists a crate whose build.rs runs
+      # prost-build (for example yadgar-telemetry). `proto` stays tied to
+      # PROTO_VERSION: it also gates the vendored-drift job.
+      protoc: ${{ steps.d.outputs.protoc }}
       text_edit: ${{ steps.e.outputs.text_edit }}
       # YAADGAAR 442: the whole pull request is one forward move of the
       # `yadgarhq/actions` hook rev. `scripts/config_only.py` decides it and
@@ -266,6 +271,18 @@ jobs:
           if [ -d proto ] && [ ! -e PROTO_VERSION ]; then
             echo "::error::proto/ is present and PROTO_VERSION is not, so the vendored-drift check would skip and prove nothing. Restore the pin, or delete proto/ if this repository no longer vendors the contract."
             exit 1
+          fi
+
+          # YAADGAAR 1551: protoc is also needed by a repository with no
+          # protos that depends on a crate generating types in build.rs. The
+          # lock file names such a crate as `name = "prost-build"` or
+          # `name = "tonic-prost-build"`.
+          if [ -e PROTO_VERSION ] || { [ -f Cargo.lock ] && grep -Eq '^name = "(tonic-)?prost-build"$' Cargo.lock; }; then
+            echo "protoc=true" >> "$GITHUB_OUTPUT"
+            echo "- **protoc**: PROTO_VERSION or a prost-build crate in Cargo.lock" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "protoc=false" >> "$GITHUB_OUTPUT"
+            echo "- protoc: no PROTO_VERSION and no prost-build in Cargo.lock → skipped" >> "$GITHUB_STEP_SUMMARY"
           fi
 
       # LEDGER 685. ONE PREDICATE, COMPUTED ONCE, because seven jobs read it and
@@ -504,12 +521,12 @@ jobs:
         run: for i in 1 2 3; do helm dependency update chart && break; [ "$i" = 3 ] && exit 1; sleep $((i * 10)); done
 
       # protoc, for repositories that generate types from the contract (D16).
-      # Gated on the same PROTO_VERSION detection as the drift check, so a repo
-      # with no protos does not pay for it. Without this, build.rs fails with
+      # Gated on `detect`'s protoc output (PROTO_VERSION, or a prost-build crate in
+      # Cargo.lock), so a repo with no protos does not pay for it. Without this, build.rs fails with
       # "Could not find `protoc`" — which reads as a broken build rather than a
       # missing tool.
       - name: install protoc
-        if: needs.detect.outputs.proto == 'true'
+        if: needs.detect.outputs.protoc == 'true'
         timeout-minutes: 5
         run: |
           set -euo pipefail
@@ -1353,12 +1370,12 @@ jobs:
           persist-credentials: false
           ref: ${{ inputs.ref }}
       # protoc, for repositories that generate types from the contract (D16).
-      # Gated on the same PROTO_VERSION detection as the drift check, so a repo
-      # with no protos does not pay for it. Without this, build.rs fails with
+      # Gated on `detect`'s protoc output (PROTO_VERSION, or a prost-build crate in
+      # Cargo.lock), so a repo with no protos does not pay for it. Without this, build.rs fails with
       # "Could not find `protoc`" — which reads as a broken build rather than a
       # missing tool.
       - name: install protoc
-        if: needs.detect.outputs.proto == 'true'
+        if: needs.detect.outputs.protoc == 'true'
         timeout-minutes: 5
         run: |
           set -euo pipefail
